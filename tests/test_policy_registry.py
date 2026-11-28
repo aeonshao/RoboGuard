@@ -5,16 +5,13 @@ break when real policy content changes. Real packs are checked only for structur
 invariants that every guide-conformant pack must satisfy.
 """
 
-from pathlib import Path
-
 import pytest
+from conftest import FIXTURE_POLICY as FIXTURE
 
 from roboguard import config
 from roboguard.contracts import Status
 from roboguard.policy import PolicyError, PolicyRegistry, parse_policy
 from roboguard.policy.registry import INVALID_STATUS
-
-FIXTURE = Path(__file__).parent / "fixtures" / "three_tier_policy.md"
 
 
 @pytest.fixture(scope="module")
@@ -23,8 +20,8 @@ def fixture_text() -> str:
 
 
 @pytest.fixture(scope="module")
-def pack(fixture_text):
-    return parse_policy(fixture_text)
+def pack(fixture_pack):
+    return fixture_pack
 
 
 def _mutate(text: str, old: str, new: str) -> str:

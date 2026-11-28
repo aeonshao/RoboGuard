@@ -1,9 +1,11 @@
 from datetime import UTC, datetime
 
 import pytest
+from conftest import make_context
 from pydantic import ValidationError
 
 from roboguard.contracts import (
+    RECORD_COMPLIANT,
     Assessment,
     DecisionProposal,
     EvidenceRef,
@@ -53,23 +55,19 @@ def test_findings_are_immutable():
         f.status = Status.PASS
 
 
-def test_decision_digest_binds_content_not_identity():
+def test_decision_digest_binds_content_not_identity(fixture_pack):
     kw = dict(
-        case_id="case-001",
-        revision=1,
-        policy_id="p",
-        policy_version="1.1.0",
+        context=make_context(fixture_pack),
         assessment=Assessment.COMPLIANT,
-        rule_outcomes={"R1.1": Status.PASS},
-        finding_ids=("f1",),
+        rule_outcomes={},
         highest_tier=None,
-        primary_action="RECORD_COMPLIANT",
-        approval_required=False,
+        primary_action=RECORD_COMPLIANT,
+        requires_human_review=False,
     )
     a = DecisionProposal(decision_id="d1", created_at=datetime.now(UTC), **kw)
     b = DecisionProposal(decision_id="d2", created_at=datetime(2020, 1, 1, tzinfo=UTC), **kw)
     assert a.digest() == b.digest()
     c = DecisionProposal(
-        decision_id="d1", created_at=a.created_at, **{**kw, "approval_required": True}
+        decision_id="d1", created_at=a.created_at, **{**kw, "requires_human_review": True}
     )
     assert a.digest() != c.digest()

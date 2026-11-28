@@ -26,17 +26,28 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class Status(StrEnum):
-    """Outcome of evaluating one rule for one subject, or a rule in aggregate.
+    """Outcome of evaluating one rule for one subject. Produced by evidence specialists.
 
-    Produced by: evidence specialists (per subject); Policy Engine (per rule).
-    PENDING is deliberately absent: it is workflow-manager execution state and can
-    never be recorded as a finding.
+    PENDING is deliberately absent: unfinished work can never be recorded as a finding.
     """
 
     PASS = "PASS"
     FAIL = "FAIL"
     UNKNOWN = "UNKNOWN"
     NOT_APPLICABLE = "NOT_APPLICABLE"
+
+
+class RuleStatus(StrEnum):
+    """Aggregate outcome of one rule across its subjects. Produced by the Policy Engine.
+
+    PENDING means at least one obligation for the rule has no finding yet.
+    """
+
+    PASS = "PASS"
+    FAIL = "FAIL"
+    UNKNOWN = "UNKNOWN"
+    NOT_APPLICABLE = "NOT_APPLICABLE"
+    PENDING = "PENDING"
 
 
 class Assessment(StrEnum):
@@ -220,32 +231,60 @@ class InvestigationTask(_Frozen):
     attempt: int = 1
 
 
+class RuleOutcome(_Frozen):
+    """One rule's aggregate result inside a DecisionProposal.
+
+    Failed and unknown subjects are kept separately and in full: a rule that
+    aggregates to FAIL still reports its unresolved subjects, and a PENDING rule
+    still reports failures already confirmed. `notes` records any engine
+    reclassification (e.g. a disallowed NOT_APPLICABLE treated as UNKNOWN).
+    """
+
+    rule_id: str
+    tier_id: str
+    status: RuleStatus
+    failed_subjects: tuple[str, ...] = ()
+    unknown_subjects: tuple[str, ...] = ()
+    pending_subjects: tuple[str, ...] = ()
+    finding_ids: tuple[str, ...] = ()
+    notes: tuple[str, ...] = ()
+
+
+class UnresolvedQuestion(_Frozen):
+    """An UNKNOWN subject and the evidence that would resolve it, for the reviewer.
+
+    `requested_evidence` originates from a specialist and is untrusted display text.
+    """
+
+    rule_id: str
+    subject_id: str
+    finding_id: str | None
+    requested_evidence: tuple[str, ...] = ()
+
+
 class DecisionProposal(_Frozen):
     """The Policy Engine's proposed disposition for one case revision.
 
-    Architecture: produced only by the Policy Engine, recorded by the Action
-    Service, shown to the Human reviewer. A reviewer approval binds to digest(),
-    so any change to the proposal's content invalidates an earlier approval.
+    Architecture: produced only by the Policy Engine, recorded by the Action Service,
+    shown to the Human reviewer. Embeds the full CaseContext so an approval binds to
+    the exact policy text and evidence snapshot. An approval binds to digest(); any
+    content change invalidates it.
     """
 
     decision_id: str
-    case_id: str
-    revision: int
-    policy_id: str
-    policy_version: str
+    created_at: datetime
+    context: CaseContext
     assessment: Assessment
-    rule_outcomes: dict[str, Status]
-    finding_ids: tuple[str, ...]
+    rule_outcomes: dict[str, RuleOutcome]
     highest_tier: str | None
     primary_action: str
-    unresolved_questions: tuple[str, ...] = ()
-    approval_required: bool
-    approval_reasons: tuple[str, ...] = ()
-    created_at: datetime
+    requires_human_review: bool
+    review_reasons: tuple[str, ...] = ()
+    unresolved_questions: tuple[UnresolvedQuestion, ...] = ()
 
     def digest(self) -> str:
-        """Canonical content hash. Excludes identity and timestamp, which do not
-        change what is being approved."""
+        """Canonical content hash. Excludes decision_id and created_at, which do not
+        change what is being approved, so a recomputation yields the same digest."""
         body = self.model_dump(mode="json", exclude={"decision_id", "created_at"})
         canonical = json.dumps(body, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(canonical.encode()).hexdigest()
