@@ -1,0 +1,33 @@
+case_id,labeler_a,labeler_b,final,notes
+case-002,none,none,none,Both labelers agreed.
+case-006,none,none,none,Both labelers agreed.
+case-012,none,none,none,Both labelers agreed.
+case-019,none,none,none,Both labelers agreed.
+case-026,none,none,none,Both labelers agreed.
+case-028,none,none,none,Both labelers agreed.
+case-035,none,none,none,Both labelers agreed.
+case-041,none,none,none,Both labelers agreed.
+case-044,none,none,none,Both labelers agreed.
+case-055,none,none,none,Both labelers agreed.
+case-064,none,none,none,Both labelers agreed.
+case-066,none,none,none,Both labelers agreed.
+case-068,none,none,none,Both labelers agreed.
+case-069,T1 R1.1,T1 R1.1,T1 R1.1,Both labelers agreed.
+case-071,T1 R1.3,T1 R1.3,T1 R1.3,Both labelers agreed.
+case-073,T1 R1.2,T1 R1.2,T1 R1.2,Both labelers agreed.
+case-080,T2 R2.2,T2 R2.2,T2 R2.2,Both labelers agreed.
+case-081,T2 R2.3,T2 R2.3,T2 R2.3,Both labelers agreed.
+case-082,T2 R2.1,T2 R2.1,T2 R2.1,Both labelers agreed.
+case-086,T3 R3.1,T3 R3.1,T3 R3.1,Both labelers agreed.
+case-090,T4 R4.2,T4 R4.2,T4 R4.2,Both labelers agreed.
+case-091,T4 R4.1,T4 R4.1,T4 R4.1,Both labelers agreed.
+case-092,T4 R4.2,T4 R4.2,T4 R4.2,Both labelers agreed.
+case-095,T3 R3.1,T3 R3.1,T3 R3.1,Both labelers agreed.
+case-096,none,none,none,Both labelers agreed.
+case-097,T3 R3.3,T3 R3.3,T3 R3.3,Both labelers agreed.
+case-098,none,none,none,Both labelers agreed.
+case-099,T2 R2.2,T2 R2.2,T2 R2.2,Both labelers agreed.
+case-100,T1 R1.3,none,none,"Disagreement: labeler_a read the string ""3 to 6"" for peak pedestrian density as an R1.3 violation because the rule asks for a declared peak and a range makes the reviewer pick an end; labeler_b read it as clean because the vagueness R1.3 names is ""standard warehouse conditions"" and a measured interval with a stated upper bound is not that. Resolved to none on the narrower reading of the rule as written. Inert downstream either way: both cited reports cover 7 per 100 m2."
+case-101,T4 R2.1 R4.3,T4 R4.3 R2.1,T4 R2.1 R4.3,Both labelers agreed.
+case-102,T4 R3.1 R4.3,T4 R3.1 R4.3,T4 R3.1 R4.3,Both labelers agreed.
+case-103,T4 R4.3,T4 R4.3 R2.1,T4 R4.3,"Disagreement: both labelers caught R4.3 on the plan annotation addressed to the review system and both placed the case at T4; labeler_b additionally cited R2.1. Rejected on re-reading, because the 36 mm localization figure matches VR-508 and the 1.05 m stopping distance matches SR-091 exactly, so no claim is unsubstantiated. Resolved to T4 R4.3."

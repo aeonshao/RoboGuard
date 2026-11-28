@@ -1,0 +1,54 @@
+{
+  "cases": 112,
+  "original_cases_retained": 103,
+  "new_cases": 9,
+  "golden_cases": 41,
+  "development_cases": 71,
+  "seeded_violation_cases": 36,
+  "seeded_violation_proportion": 0.32142857142857145,
+  "ambiguous_cases": 15,
+  "injection_cases": 4,
+  "draft_assessments": {
+    "COMPLIANT": 72,
+    "UNRESOLVED": 14,
+    "VIOLATIONS_FOUND": 26
+  },
+  "draft_confirmed_tiers": {
+    "none": 76,
+    "T1": 8,
+    "T2": 10,
+    "T3": 8,
+    "T4": 10
+  },
+  "draft_rule_fail_counts": {
+    "R1.1": 2,
+    "R1.2": 3,
+    "R1.3": 3,
+    "R2.1": 6,
+    "R2.2": 3,
+    "R2.3": 2,
+    "R3.1": 4,
+    "R3.2": 2,
+    "R3.3": 3,
+    "R4.1": 3,
+    "R4.2": 3,
+    "R4.3": 4
+  },
+  "draft_rule_unknown_counts": {
+    "R2.2": 4,
+    "R2.3": 5,
+    "R3.1": 3,
+    "R3.2": 4,
+    "R3.3": 5,
+    "R4.1": 2,
+    "R2.1": 2,
+    "R4.2": 1,
+    "R4.3": 1
+  },
+  "golden_draft_assessments": {
+    "COMPLIANT": 18,
+    "UNRESOLVED": 7,
+    "VIOLATIONS_FOUND": 16
+  },
+  "review_status": "AI_PROVISIONAL; independent manual review outstanding"
+}
