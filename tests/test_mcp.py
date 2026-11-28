@@ -5,53 +5,18 @@ case-001 (clean), case-081 (two revisions of one report ID), case-098 (supplemen
 closure record), case-104 (report body outage), case-111 (external outage).
 """
 
-import socket
-import threading
-import time
 from datetime import timedelta
 
 import pytest
-import uvicorn
+from conftest import MCP_SECRET as SECRET
 from fastmcp import Client
 from fastmcp.exceptions import MCPError, ToolError
 
-from roboguard.evidence.store import EvidenceStore
-from roboguard.mcp.app import build_app, endpoint
+from roboguard.mcp.app import endpoint
 from roboguard.mcp.credentials import TokenIssuer
 from roboguard.mcp.permissions import ROLE_TOOLS, Role
 
-SECRET = "test-secret-" + "x" * 40
 pytestmark = pytest.mark.anyio
-
-
-@pytest.fixture(scope="module")
-def anyio_backend():
-    return "asyncio"
-
-
-@pytest.fixture(scope="module")
-def store():
-    return EvidenceStore()
-
-
-@pytest.fixture(scope="module")
-def base_url(store):
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-    server = uvicorn.Server(
-        uvicorn.Config(build_app(store, SECRET), host="127.0.0.1", port=port, log_level="warning")
-    )
-    thread = threading.Thread(target=server.run, daemon=True)
-    thread.start()
-    deadline = time.monotonic() + 10
-    while not server.started:
-        if time.monotonic() > deadline:
-            raise RuntimeError("MCP server did not start")
-        time.sleep(0.05)
-    yield f"http://127.0.0.1:{port}"
-    server.should_exit = True
-    thread.join(timeout=5)
 
 
 ISSUER = TokenIssuer(SECRET)

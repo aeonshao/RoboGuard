@@ -103,10 +103,12 @@ def build_internal_server(store: EvidenceStore, secret: str) -> FastMCP:
         """Retrieve one report or internal record in full by its exact artifact_id.
 
         Outcomes:
-        - FOUND: data.record is the complete record. data.source_kind is SUBMITTED (part of the
-          submission) or INTERNAL_SUPPLEMENTAL (a discovered internal record: it may clarify
-          evidence or reveal a possible correction, but it never substitutes for a citation the
-          submission is required to contain).
+        - FOUND: data.record is the complete record. Cite a field of it with data.artifact as
+          the artifact and data.pointer extended by the field path, e.g. data.pointer +
+          "/findings". data.source_kind is SUBMITTED (part of the submission) or
+          INTERNAL_SUPPLEMENTAL (a discovered internal record: it may clarify evidence or reveal
+          a possible correction, but it never substitutes for a citation the submission is
+          required to contain).
         - NOT_FOUND_IN_COMPLETE_SCOPE: no submitted report or internal record with this
           artifact_id exists for this case revision.
         - UNAVAILABLE: the artifact exists but its content could not be retrieved. This is a
@@ -131,7 +133,12 @@ def build_internal_server(store: EvidenceStore, secret: str) -> FastMCP:
                 outcome=ToolOutcome.FOUND,
                 scope=scope,
                 scope_complete=True,
-                data={"source_kind": SUBMITTED, "record": report},
+                data={
+                    "source_kind": SUBMITTED,
+                    "artifact": _SUBMISSION,
+                    "pointer": pointer("content", "cited_reports", idx),
+                    "record": report,
+                },
                 sources=(_ref("cited_reports", idx),),
             )
         for rec in store.supplemental(key):
@@ -151,6 +158,8 @@ def build_internal_server(store: EvidenceStore, secret: str) -> FastMCP:
                     scope_complete=True,
                     data={
                         "source_kind": SUPPLEMENTAL,
+                        "artifact": artifact_id,
+                        "pointer": pointer("content"),
                         "record_type": rec.get("record_type"),
                         "record": rec.get("content"),
                     },

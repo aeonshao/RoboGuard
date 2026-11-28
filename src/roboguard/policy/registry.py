@@ -41,6 +41,8 @@ INVALID_STATUS = "invalid"  # listing-only marker for a pack that cannot be pars
 
 REQUIRED_METADATA = ("policy_id", "version", "status", "rule_count", "profile")
 TIER_SECTION_SUFFIX = "Tiers and actions"
+# Level-2 headings (with subsections) given to every specialist; names from the guide.
+SHARED_SECTION_KEYWORDS = ("terminology", "profile")
 
 # Tier-table columns, located by (case-insensitive) header text.
 _TIER_COLUMNS = {
@@ -95,6 +97,7 @@ class PolicyPack:
     tiers: dict[str, TierDefinition]
     rules: dict[str, Rule]
     sections: dict[str, str] = field(repr=False)
+    outline: tuple[tuple[int, str], ...] = field(repr=False, default=())  # (level, heading)
 
     @property
     def capabilities(self) -> set[str]:
@@ -119,6 +122,17 @@ class PolicyPack:
                 return body
         raise KeyError(prefix)
 
+    def shared_definitions(self) -> str:
+        """The authoring guide's shared sections (terminology and profile, with their
+        subsections) as Markdown. Given to every specialist alongside its own rules."""
+        parts, include = [], False
+        for level, heading in self.outline:
+            if level == 2:
+                include = any(k in heading.lower() for k in SHARED_SECTION_KEYWORDS)
+            if include:
+                parts.append(f"{'#' * level} {heading}\n\n{self.sections[heading]}")
+        return "\n\n".join(parts)
+
 
 # ============================================================================ parsing
 
@@ -135,21 +149,25 @@ def _split_frontmatter(text: str) -> tuple[dict, str]:
     return meta, text[end + 5 :]
 
 
-def _split_sections(body: str) -> dict[str, str]:
-    """Map every level-2 and level-3 heading to the text beneath it."""
+def _split_sections(body: str) -> tuple[dict[str, str], tuple[tuple[int, str], ...]]:
+    """Map every level-2 and level-3 heading to the text beneath it, plus the ordered
+    (level, heading) outline."""
     sections: dict[str, str] = {}
+    outline: list[tuple[int, str]] = []
     heading: str | None = None
     lines: list[str] = []
     for line in body.splitlines():
         if line.startswith(("## ", "### ")):
             if heading is not None:
                 sections[heading] = "\n".join(lines).strip()
+            level = len(line) - len(line.lstrip("#"))
             heading, lines = line.lstrip("#").strip(), []
+            outline.append((level, heading))
         elif heading is not None:
             lines.append(line)
     if heading is not None:
         sections[heading] = "\n".join(lines).strip()
-    return sections
+    return sections, tuple(outline)
 
 
 def _table(text: str) -> tuple[list[str], list[list[str]]]:
@@ -269,7 +287,7 @@ def parse_policy(text: str) -> PolicyPack:
         if key not in meta:
             raise PolicyError(f"frontmatter missing {key!r}")
 
-    sections = _split_sections(body)
+    sections, outline = _split_sections(body)
     tiers = _parse_tiers(sections)
 
     rules: dict[str, Rule] = {}
@@ -298,6 +316,7 @@ def parse_policy(text: str) -> PolicyPack:
         tiers=tiers,
         rules=rules,
         sections=sections,
+        outline=outline,
     )
 
 

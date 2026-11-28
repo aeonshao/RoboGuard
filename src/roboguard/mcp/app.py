@@ -10,6 +10,12 @@ Run with:  python -m roboguard.mcp      (requires ROBOGUARD_MCP_SECRET)
 
 from __future__ import annotations
 
+import socket
+import threading
+import time
+from contextlib import contextmanager
+
+import uvicorn
 from fastmcp.utilities.lifespan import combine_lifespans
 from starlette.applications import Starlette
 from starlette.routing import Mount
@@ -35,3 +41,30 @@ def build_app(store: EvidenceStore, secret: str) -> Starlette:
 def endpoint(base_url: str, external: bool = False) -> str:
     """Client URL for a server, e.g. endpoint('http://127.0.0.1:8765')."""
     return base_url.rstrip("/") + (EXTERNAL_PATH if external else INTERNAL_PATH) + MCP_PATH
+
+
+@contextmanager
+def serve_in_thread(store: EvidenceStore, secret: str, startup_timeout: float = 10.0):
+    """Serve both MCP servers on a free localhost port for the duration of the block.
+
+    For tests and single-process dev tools; deployments run `python -m roboguard.mcp`.
+    Yields the base URL.
+    """
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    server = uvicorn.Server(
+        uvicorn.Config(build_app(store, secret), host="127.0.0.1", port=port, log_level="warning")
+    )
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    deadline = time.monotonic() + startup_timeout
+    while not server.started:
+        if time.monotonic() > deadline or not thread.is_alive():
+            raise RuntimeError("MCP server did not start")
+        time.sleep(0.05)
+    try:
+        yield f"http://127.0.0.1:{port}"
+    finally:
+        server.should_exit = True
+        thread.join(timeout=5)

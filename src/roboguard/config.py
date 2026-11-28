@@ -1,21 +1,32 @@
-"""Deployment configuration: where policy packs and datasets live.
+"""Runtime configuration. The only module that reads environment variables.
 
-Architecture placement: cross-cutting. Every path can be overridden by environment
-variable so a hosted deployment can point at mounted storage instead of the repo.
+Architecture placement: cross-cutting. Importing this module loads `.env` from the repo
+root without overriding variables already set in the process, then applies the tracing
+policy. Every value can be overridden by environment variable for deployment.
 
 Directory conventions (both are immutable, versioned releases):
     policies/<policy_id>/<version>/policy.md
     data/<dataset_version>/...       one self-contained dataset release
 
-Runtime vs. evaluation-only files inside a dataset release are separated in code:
-runtime loaders live in roboguard.evidence, evaluation loaders in
-roboguard.evaluation. Agents must only ever reach the former.
+Runtime vs. evaluation-only dataset files are separated in code: runtime loaders live in
+roboguard.evidence, evaluation loaders in roboguard.evaluation.
 """
 
 import os
 from pathlib import Path
 
+from dotenv import load_dotenv
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
+load_dotenv(REPO_ROOT / ".env", override=False)
+
+# "dev" or "deploy". Deploy disables LangSmith tracing unless explicitly allowed.
+ENV = os.environ.get("ROBOGUARD_ENV", "dev")
+if ENV == "deploy" and os.environ.get("ROBOGUARD_ALLOW_TRACING") != "true":
+    os.environ["LANGSMITH_TRACING"] = "false"
+    os.environ["LANGCHAIN_TRACING_V2"] = "false"
+
+# ============================================================================ data
 
 POLICY_DIR = Path(os.environ.get("ROBOGUARD_POLICY_DIR", REPO_ROOT / "policies"))
 DATA_DIR = Path(os.environ.get("ROBOGUARD_DATA_DIR", REPO_ROOT / "data"))
@@ -25,6 +36,8 @@ DATASET_VERSION = os.environ.get("ROBOGUARD_DATASET_VERSION", "1.1.0")
 def dataset_dir(version: str = DATASET_VERSION) -> Path:
     return DATA_DIR / version
 
+
+# ============================================================================ MCP
 
 MCP_HOST = os.environ.get("ROBOGUARD_MCP_HOST", "127.0.0.1")
 MCP_PORT = int(os.environ.get("ROBOGUARD_MCP_PORT", "8765"))
@@ -37,3 +50,19 @@ def mcp_secret() -> str:
     if not secret:
         raise RuntimeError("ROBOGUARD_MCP_SECRET is not set")
     return secret
+
+
+# ============================================================================ LLM
+
+# "<provider>:<model>" as accepted by LangChain's init_chat_model.
+# Dev default is local Ollama; deploy sets e.g. "google_genai:<gemini model>".
+LLM_MODEL = os.environ.get("ROBOGUARD_LLM", "ollama:qwen3.5:9b")
+# Ollama's default context window silently truncates long prompts; set it explicitly.
+OLLAMA_NUM_CTX = int(os.environ.get("ROBOGUARD_OLLAMA_NUM_CTX", "16384"))
+# Hard cap on tokens generated per model call, so a runaway answer fails fast.
+OLLAMA_NUM_PREDICT = int(os.environ.get("ROBOGUARD_OLLAMA_NUM_PREDICT", "8192"))
+# Ollama thinking mode: "true", "false", or "default" for the model's own default. Off by
+# default: with thinking on, small models can exhaust the context before answering.
+OLLAMA_REASONING = {"true": True, "false": False}.get(
+    os.environ.get("ROBOGUARD_OLLAMA_REASONING", "false").lower()
+)
