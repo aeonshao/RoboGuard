@@ -11,8 +11,8 @@ solely through roboguard.evaluation, which no agent-facing component imports. Th
 is the architecture's "corpus adapter with evaluation labels stripped".
 
 Supplemental evidence, external replay records and tool scenarios are also runtime
-files, but they are served to specialists only through scoped tools, never loaded
-wholesale into agent context. Their loaders are added with those tools.
+files, but only roboguard.evidence.store reads them, and specialists reach them solely
+through scoped MCP tools.
 """
 
 from __future__ import annotations
@@ -29,14 +29,10 @@ from roboguard import config
 from roboguard.evidence.submission import Submission
 
 CORPUS_FILE = "corpus.jsonl"
-RUNTIME_FILES = frozenset(
-    {
-        CORPUS_FILE,
-        "supplemental_evidence.jsonl",  # retrievable via report/incident tools only
-        "external_evidence.jsonl",  # external replay for the external-verification tools
-        "tool_scenarios.jsonl",  # harness availability settings; never shown to agents
-    }
-)
+SUPPLEMENTAL_FILE = "supplemental_evidence.jsonl"  # discoverable internal records
+EXTERNAL_FILE = "external_evidence.jsonl"  # frozen external-source replay
+SCENARIOS_FILE = "tool_scenarios.jsonl"  # availability overrides; never shown to agents
+RUNTIME_FILES = frozenset({CORPUS_FILE, SUPPLEMENTAL_FILE, EXTERNAL_FILE, SCENARIOS_FILE})
 _ROW_KEYS = frozenset({"id", "revision", "content"})
 
 
@@ -90,6 +86,12 @@ def case_from_row(row: dict[str, Any]) -> DatasetCase:
         raw=row,
         submission=Submission.model_validate(row["content"]),
     )
+
+
+def load_records(name: str, dataset_dir: Path | None = None) -> list[dict[str, Any]]:
+    """Raw rows of a non-corpus runtime file; empty if the release does not ship it."""
+    path = _open_runtime(name, dataset_dir or config.dataset_dir())
+    return list(_rows(path)) if path.is_file() else []
 
 
 def load_cases(dataset_dir: Path | None = None) -> list[DatasetCase]:

@@ -20,7 +20,7 @@ import hashlib
 import json
 from datetime import date, datetime
 from enum import StrEnum
-from typing import Self
+from typing import Any, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -142,8 +142,40 @@ class EvidenceRef(_Frozen):
     components (Adjudicator, Policy Engine) avoid seeing untrusted content.
     """
 
-    artifact: str = Field(description="'submission' or an artifact ID, e.g. a report")
-    locator: str = Field(description="JSON pointer into the artifact, e.g. /robot/model")
+    artifact: str = Field(
+        description="'submission' for submitted content, else a supplemental or external ID"
+    )
+    locator: str = Field(description="RFC 6901 JSON pointer, e.g. /content/robot/model")
+
+
+class ToolOutcome(StrEnum):
+    """Typed result of any evidence tool call (architecture: "Tool failures").
+
+    Only NOT_FOUND_IN_COMPLETE_SCOPE may support an absence finding. UNAVAILABLE,
+    FORBIDDEN and INVALID are tool failures and are never negative evidence.
+    """
+
+    FOUND = "FOUND"
+    NOT_FOUND_IN_COMPLETE_SCOPE = "NOT_FOUND_IN_COMPLETE_SCOPE"
+    UNAVAILABLE = "UNAVAILABLE"
+    FORBIDDEN = "FORBIDDEN"
+    INVALID = "INVALID"
+
+
+class ToolResult(_Frozen):
+    """Envelope returned by every MCP evidence tool.
+
+    Architecture: produced by RoboGuard MCP and External MCP tools; consumed by
+    specialists and re-checked by the Finding validator. `scope` names what was
+    inspected so an absence claim can cite it.
+    """
+
+    outcome: ToolOutcome
+    scope: str
+    scope_complete: bool
+    data: dict[str, Any] | list[Any] | None = None
+    sources: tuple[EvidenceRef, ...] = ()
+    message: str = ""
 
 
 class Quantity(_Frozen):

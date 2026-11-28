@@ -24,3 +24,16 @@ DATASET_VERSION = os.environ.get("ROBOGUARD_DATASET_VERSION", "1.1.0")
 
 def dataset_dir(version: str = DATASET_VERSION) -> Path:
     return DATA_DIR / version
+
+
+MCP_HOST = os.environ.get("ROBOGUARD_MCP_HOST", "127.0.0.1")
+MCP_PORT = int(os.environ.get("ROBOGUARD_MCP_PORT", "8765"))
+MCP_BASE_URL = os.environ.get("ROBOGUARD_MCP_URL", f"http://{MCP_HOST}:{MCP_PORT}")
+
+
+def mcp_secret() -> str:
+    """Shared HS256 key for MCP tokens. Must be set in the environment; never committed."""
+    secret = os.environ.get("ROBOGUARD_MCP_SECRET")
+    if not secret:
+        raise RuntimeError("ROBOGUARD_MCP_SECRET is not set")
+    return secret
