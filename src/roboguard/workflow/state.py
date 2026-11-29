@@ -30,6 +30,11 @@ def pair_key(rule_id: str, subject_id: str) -> str:
     return f"{rule_id}|{subject_id}"
 
 
+def current_findings(state: ReviewState) -> list[Finding]:
+    """The findings the decision is based on: the current one for each (rule, subject)."""
+    return [state["findings"][fid] for fid in state.get("current", {}).values()]
+
+
 class TrajectoryEvent(_Frozen):
     """One human-readable step of the run, shown to the reviewer."""
 

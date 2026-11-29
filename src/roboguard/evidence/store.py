@@ -47,6 +47,15 @@ class EvidenceStore:
             self._scenarios[(r["case_id"], r["revision"])].append(r)
         self._external = load_records(EXTERNAL_FILE, dataset_dir)
 
+    def add_case(self, case: DatasetCase) -> CaseKey:
+        """Register an uploaded submission. Uploads carry no supplemental records or
+        availability scenarios."""
+        key = (case.case_id, case.revision)
+        if key in self._cases:
+            raise ValueError(f"case {key} already exists")
+        self._cases[key] = case
+        return key
+
     def case_keys(self) -> list[CaseKey]:
         return list(self._cases)
 

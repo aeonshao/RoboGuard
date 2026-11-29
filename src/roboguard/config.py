@@ -52,6 +52,17 @@ def mcp_secret() -> str:
     return secret
 
 
+# ============================================================================ storage
+
+# SQLAlchemy URL. Plain postgres:// URLs (e.g. Supabase) are accepted. Deployments must
+# set this: the default SQLite file is lost wherever the filesystem is ephemeral.
+DATABASE_URL = os.environ.get(
+    "ROBOGUARD_DATABASE_URL", f"sqlite:///{REPO_ROOT / 'var' / 'roboguard.db'}"
+)
+# Fixed review reference date (YYYY-MM-DD) for replaying a frozen dataset; unset = the
+# date each review starts.
+REFERENCE_DATE = os.environ.get("ROBOGUARD_REFERENCE_DATE") or None
+
 # ============================================================================ workflow
 
 # Planning rounds after Intake (initial investigation + follow-ups).
