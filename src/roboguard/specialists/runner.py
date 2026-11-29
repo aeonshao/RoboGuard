@@ -8,7 +8,9 @@ manager (one call per InvestigationTask). The runner:
     4. converts evaluations to Findings, binding identity and pins server-side, and records
        every rejected evaluation and every required pair left unanswered.
 The runner never raises for model or tool failures; they are returned in `error` so the
-workflow can record an incomplete investigation instead of crashing.
+workflow can record an incomplete investigation instead of crashing. The exception is a
+provider configuration error (e.g. an invalid API key), which no retry can fix: it raises
+ModelConfigurationError and the review fails at once.
 """
 
 from __future__ import annotations
@@ -33,6 +35,7 @@ from roboguard.contracts import (
     Rule,
 )
 from roboguard.evidence.subjects import Subject
+from roboguard.llm import raise_if_configuration_error
 from roboguard.mcp.app import endpoint
 from roboguard.mcp.credentials import TokenIssuer
 from roboguard.mcp.permissions import ROLE_SERVER, Server
@@ -208,6 +211,7 @@ async def run_specialist(
                 {"messages": [HumanMessage(message)]}, config={"callbacks": [usage]}
             )
     except Exception as e:  # model, transport or tool failure: an incomplete task
+        raise_if_configuration_error(e)
         error = f"{type(e).__name__}: {e}"
         return run.model_copy(update={"error": error, "observations": tuple(log), **_counts(usage)})
 

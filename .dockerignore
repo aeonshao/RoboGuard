@@ -1,0 +1,12 @@
+# Build context allowlist: only what the image needs.
+*
+!pyproject.toml
+!uv.lock
+!README.md
+!src/
+!policies/
+!data/1.1.0/corpus.jsonl
+!data/1.1.0/supplemental_evidence.jsonl
+!data/1.1.0/external_evidence.jsonl
+!data/1.1.0/tool_scenarios.jsonl
+**/__pycache__

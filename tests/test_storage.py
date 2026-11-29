@@ -173,3 +173,18 @@ def test_postgres_urls_use_psycopg3():
     for url in ("postgres://u:p@h:5432/db", "postgresql://u:p@h:5432/db"):
         assert normalize_url(url) == "postgresql+psycopg://u:p@h:5432/db"
     assert normalize_url("sqlite:///x.db") == "sqlite:///x.db"
+
+
+class _BadKeyModel(FakeReviewModel):
+    def _generate(self, *args, **kwargs):
+        raise ValueError("400 INVALID_ARGUMENT: API key not valid. Please pass a valid API key.")
+
+
+async def test_invalid_credentials_fail_the_review_at_once(pack, store, base_url, repo):
+    deps = make_deps(pack, store, base_url)
+    deps = deps.__class__(**{**deps.__dict__, "model": _BadKeyModel()})
+    service = ReviewService(deps, repo, "fake")
+    detail = service.detail(await service.review(key_of(store, "case-001"), REF))
+    assert detail.summary.status == FAILED
+    assert "rejected the configuration" in detail.error
+    assert detail.decision is None  # nothing was recorded as a decision

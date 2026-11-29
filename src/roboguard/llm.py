@@ -12,6 +12,36 @@ from langchain_core.rate_limiters import InMemoryRateLimiter
 
 from roboguard import config
 
+# Provider errors that no retry can fix: the deployment is misconfigured. Matched on the
+# error text so the check stays provider-agnostic.
+_CONFIGURATION_MARKERS = (
+    "api key not valid",
+    "api_key_invalid",
+    "invalid api key",
+    "incorrect api key",
+    "unauthenticated",
+    "permission_denied",
+    "permission denied",
+    "authenticationerror",
+)
+
+
+class ModelConfigurationError(RuntimeError):
+    """The model provider rejected the deployment's credentials or permissions."""
+
+
+def raise_if_configuration_error(error: Exception) -> None:
+    """Re-raise `error` as ModelConfigurationError if retrying cannot help.
+
+    Agent components call this before turning a model failure into a recoverable task
+    error, so a bad key fails the whole review at once instead of every task in turn.
+    """
+    text = f"{type(error).__name__} {error}".lower()
+    if any(marker in text for marker in _CONFIGURATION_MARKERS):
+        raise ModelConfigurationError(
+            f"model provider rejected the configuration: {error}"
+        ) from error
+
 
 def rate_limiter(requests_per_minute: float) -> InMemoryRateLimiter | None:
     """Token bucket that spaces requests evenly; bursts are not allowed (bucket size 1)."""

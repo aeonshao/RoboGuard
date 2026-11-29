@@ -16,6 +16,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel, Field
 
 from roboguard.capabilities import CapabilityRegistry
+from roboguard.llm import raise_if_configuration_error
 from roboguard.policy import PolicyPack
 from roboguard.specialists.schemas import RuleApplicability
 
@@ -151,5 +152,6 @@ async def plan(model: BaseChatModel, user_message: str) -> tuple[Plan | None, st
             [SystemMessage(SYSTEM), HumanMessage(user_message)]
         )
     except Exception as e:
+        raise_if_configuration_error(e)
         return None, f"{type(e).__name__}: {e}"
     return (result, None) if isinstance(result, Plan) else (None, "no structured plan")
