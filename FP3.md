@@ -1,9 +1,0 @@
-Required implementation
-Your alpha release must include the following:
-Reviewer interface. Provide an application that a reviewer can access through a working URL. The reviewer must be able to select or submit a case, run the system, and view the outcome. The interface can be simple but must be functional.
-Agentic workflow. Implement the supervisor/orchestrator, at least one specialist agent, and an adjudicator. The supervisor must make a meaningful routing decision based on the case; running the same fixed sequence of agents for every case is not sufficient.
-Policy and tools. Use your FP2 policy and the tools needed for the implemented workflow. For supported cases, the system must identify relevant rule IDs, gather the required evidence, and produce a reasoned decision. You do not need all FP2 tools yet.
-Persistent Storage: The application must save case evaluations to a database, including the verdict, cited policy rules, supporting evidence, and rationale. Reviewers should be able to access previously evaluated cases. More advanced functionality, such as retrieving precedents to inform future decisions, can be implemented in FP4.
-Decision and proposed action. Display the verdict (no violation or applicable tier/rules), a brief explanation, supporting evidence, and the proposed enforcement action. Cases outside the implemented scope should be identified as unsupported rather than incorrectly labeled clean.
-Safe execution. The alpha may propose enforcement actions without executing them. If you implement a write/action tool, any consequential action must require explicit reviewer approval.
-Deferred to FP4. Complete support for the remaining tiers, the remaining tools, the full human-approval and rejection workflow, and comprehensive evaluation can be completed in FP4. However, the functionality you include in FP3 must work end to end.
