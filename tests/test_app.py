@@ -63,7 +63,22 @@ def test_unsupported_paste_is_rejected(app):
 def test_history_lists_past_reviews(app):
     app.run()
     app.button[0].click().run()
-    app.switch_page("pages/history.py").run()
+    app.switch_page("screens/history.py").run()
     assert not app.exception
     assert app.title[0].value == "Review history"
     assert len(app.dataframe) == 1 and len(app.dataframe[0].value) == 1
+
+
+def test_startup_failure_shows_a_configuration_page(monkeypatch):
+    from roboguard.policy import PolicyError
+
+    def fail():
+        raise PolicyError("indoor-amr-deployment-readiness 1.1.0 is a draft")
+
+    monkeypatch.setattr(runtime_module, "build_runtime", fail)
+    st.cache_resource.clear()
+    at = AppTest.from_file(str(MAIN), default_timeout=TIMEOUT).run()
+    assert not at.exception
+    assert at.title[0].value == "RoboGuard is not configured correctly"
+    assert any("ROBOGUARD_ALLOW_DRAFT_POLICY" in i.value for i in at.info)
+    st.cache_resource.clear()
