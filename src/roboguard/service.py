@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
+from collections.abc import Callable
 from datetime import date
 from typing import Any
 
@@ -21,6 +22,7 @@ from roboguard.evidence.dataset import case_from_row
 from roboguard.evidence.store import CaseKey
 from roboguard.storage.repository import ReviewDetail, ReviewRepository, ReviewSummary
 from roboguard.workflow.manager import ReviewDeps, pin_case, review_case
+from roboguard.workflow.state import TrajectoryEvent
 
 MAX_SUBMISSION_BYTES = 200_000
 SUBMISSION_SECTIONS = ("robot", "deployment_plan", "claims", "cited_reports", "incident_record")
@@ -90,7 +92,12 @@ class ReviewService:
 
     # ======================================================================== reviews
 
-    async def review(self, key: CaseKey, reference_date: date | None = None) -> str:
+    async def review(
+        self,
+        key: CaseKey,
+        reference_date: date | None = None,
+        on_event: Callable[[TrajectoryEvent], None] | None = None,
+    ) -> str:
         """Run and persist one review; returns its ID (also for a FAILED review)."""
         ref = reference_date or (
             date.fromisoformat(config.REFERENCE_DATE) if config.REFERENCE_DATE else date.today()
@@ -99,7 +106,7 @@ class ReviewService:
         review_id = uuid.uuid4().hex
         self.repo.start_review(review_id, context, self.model_name)
         try:
-            state = await review_case(self.deps, context)
+            state = await review_case(self.deps, context, on_event)
             self.repo.complete_review(review_id, state)
             self.actions.record(review_id, state)
         except Exception as e:  # infrastructure or integrity failure: keep the record

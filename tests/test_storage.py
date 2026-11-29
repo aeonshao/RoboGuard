@@ -61,7 +61,8 @@ async def test_review_is_persisted_and_retrievable(pack, store, base_url, repo):
     service = ReviewService(
         make_deps(pack, store, base_url, statuses={rule.rule_id: "FAIL"}), repo, "fake"
     )
-    review_id = await service.review(key_of(store, "case-001"), REF)
+    streamed = []
+    review_id = await service.review(key_of(store, "case-001"), REF, on_event=streamed.append)
 
     (summary,) = service.history()
     assert (summary.id, summary.status, summary.case_id) == (review_id, COMPLETED, "case-001")
@@ -77,6 +78,9 @@ async def test_review_is_persisted_and_retrievable(pack, store, base_url, repo):
     assert detail.trajectory[0]["actor"] == "intake"
     assert detail.trajectory[-1]["actor"] == "policy engine"
     assert detail.usage["model_calls"] > 0
+    assert [e.action for e in streamed] == [
+        t["action"] for t in detail.trajectory
+    ]  # live == stored
 
     kinds = [e["kind"] for e in repo.events(review_id)]
     assert kinds[:2] == ["DECISION_RECORDED", "ACTION_PROPOSED"]

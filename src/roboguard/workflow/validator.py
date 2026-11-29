@@ -26,15 +26,7 @@ SUBMISSION = "submission"
 
 def reference_resolves(store: EvidenceStore, key: CaseKey, ref: EvidenceRef) -> bool:
     """True if `ref` points at an existing field of evidence available to this case."""
-    if ref.artifact == SUBMISSION:
-        return resolve(store.case(key).raw, ref.locator)[0]
-    for record in store.supplemental(key):
-        if record.get("artifact_id") == ref.artifact:
-            return resolve(record, ref.locator)[0]
-    for record in store.external():
-        if record.get("source_id") == ref.artifact:
-            return resolve(record, ref.locator)[0]
-    return False
+    return store.resolve(key, ref.artifact, ref.locator)[0]
 
 
 def _submission_field(store: EvidenceStore, key: CaseKey, entry: str) -> bool:

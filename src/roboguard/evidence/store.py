@@ -22,6 +22,7 @@ from roboguard.evidence.dataset import (
     load_cases,
     load_records,
 )
+from roboguard.evidence.pointer import resolve
 from roboguard.mcp.permissions import is_body_field
 
 CaseKey = tuple[str, int]
@@ -82,6 +83,19 @@ class EvidenceStore:
         """A submitted report's content (anything beyond metadata) can be retrieved."""
         has_body = any(is_body_field(k) for k in report)
         return has_body and not self.is_unavailable(key, "report_fetch", report.get("artifact_id"))
+
+    def resolve(self, key: CaseKey, artifact: str, locator: str) -> tuple[bool, Any]:
+        """(found, value) for an evidence reference: 'submission' points into the corpus
+        row; otherwise the artifact is a supplemental record or external source ID."""
+        if artifact == "submission":
+            return resolve(self.case(key).raw, locator)
+        for record in self.supplemental(key):
+            if record.get("artifact_id") == artifact:
+                return resolve(record, locator)
+        for record in self._external:
+            if record.get("source_id") == artifact:
+                return resolve(record, locator)
+        return False, None
 
     def is_unavailable(self, key: CaseKey, tool: str, artifact_id: str | None = None) -> bool:
         """True if a scenario forces `tool` (optionally for one artifact) to be unavailable."""

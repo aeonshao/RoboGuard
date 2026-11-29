@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import date
 
@@ -735,7 +735,22 @@ def build_graph(deps: ReviewDeps):
     return g.compile()
 
 
-async def review_case(deps: ReviewDeps, context: CaseContext) -> ReviewState:
-    """Run one complete review. Never raises for agent failures: they surface as
-    UNKNOWN findings or an INCOMPLETE decision."""
-    return await build_graph(deps).ainvoke({"context": context}, config={"recursion_limit": 100})
+async def review_case(
+    deps: ReviewDeps,
+    context: CaseContext,
+    on_event: Callable[[TrajectoryEvent], None] | None = None,
+) -> ReviewState:
+    """Run one complete review. Never raises for agent failures: they surface as UNKNOWN
+    findings or an INCOMPLETE decision. `on_event` receives each trajectory event as soon
+    as the graph step that produced it finishes (for live progress)."""
+    state: ReviewState = {}
+    seen = 0
+    async for state in build_graph(deps).astream(
+        {"context": context}, config={"recursion_limit": 100}, stream_mode="values"
+    ):
+        events = state.get("trajectory", [])
+        if on_event:
+            for event in events[seen:]:
+                on_event(event)
+        seen = len(events)
+    return state

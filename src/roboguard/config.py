@@ -26,6 +26,16 @@ if ENV == "deploy" and os.environ.get("ROBOGUARD_ALLOW_TRACING") != "true":
     os.environ["LANGSMITH_TRACING"] = "false"
     os.environ["LANGCHAIN_TRACING_V2"] = "false"
 
+# ============================================================================ policy
+
+POLICY_ID = os.environ.get("ROBOGUARD_POLICY_ID", "indoor-amr-deployment-readiness")
+POLICY_VERSION = os.environ.get("ROBOGUARD_POLICY_VERSION", "1.1.0")
+# Draft packs load in dev; a deployment must opt in explicitly (fail closed otherwise).
+ALLOW_DRAFT_POLICY = (
+    os.environ.get("ROBOGUARD_ALLOW_DRAFT_POLICY", "true" if ENV == "dev" else "false").lower()
+    == "true"
+)
+
 # ============================================================================ data
 
 POLICY_DIR = Path(os.environ.get("ROBOGUARD_POLICY_DIR", REPO_ROOT / "policies"))

@@ -1,0 +1,307 @@
+"""Reviewer UI pages.
+
+Architecture placement: "Human reviewer" interface (alpha). Reads and runs reviews only
+through roboguard.service; never touches agents, MCP or the database directly.
+
+Rendering rule: submitter content, evidence values and model rationales are untrusted, so
+they are shown only through st.text, st.code, st.json or dataframes, never Markdown, so
+injected text cannot format itself, add links or impersonate interface elements.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from typing import Any
+
+import streamlit as st
+
+from roboguard import config
+from roboguard.app.runtime import Runtime
+from roboguard.service import UPLOAD_PREFIX, UnsupportedSubmission
+from roboguard.storage.repository import COMPLETED, FAILED, RUNNING, ReviewDetail
+from roboguard.workflow.state import TrajectoryEvent
+
+ASSESSMENT_LABELS = {
+    "COMPLIANT": ("Compliant", "green"),
+    "VIOLATIONS_FOUND": ("Violations found", "red"),
+    "UNRESOLVED": ("Unresolved", "orange"),
+    "INCOMPLETE": ("Incomplete", "gray"),
+}
+MAX_EVIDENCE_CHARS = 800
+
+
+def _case_label(rt: Runtime, key: tuple[str, int]) -> str:
+    content = rt.service.case_content(key)
+    plan = content.get("deployment_plan") or {}
+    robot = content.get("robot") or {}
+    return f"{key[0]} (rev {key[1]}) · {robot.get('model', '?')} · {plan.get('site', '?')}"
+
+
+# ============================================================================ review page
+
+
+def review_page(rt: Runtime) -> None:
+    st.title("Review a deployment submission")
+    st.caption(
+        f"Policy {rt.pack.policy_id} {rt.pack.version} ({rt.pack.status}) · "
+        f"model {rt.model_name} · reference date {config.REFERENCE_DATE or 'today'}"
+    )
+    source = st.radio("Submission", ["Dataset case", "Upload JSON", "Paste JSON"], horizontal=True)
+    key = _choose_case(rt, source)
+    if key is None:
+        return
+
+    with st.expander("Submission content", expanded=False):
+        st.json(rt.service.case_content(key), expanded=False)
+
+    busy = rt.review_lock.locked()
+    if busy:
+        st.info(
+            "Another review is running. Reviews run one at a time to respect the model's "
+            "rate limit."
+        )
+    if st.button("Run review", type="primary", disabled=busy):
+        _run(rt, key)
+
+    if review_id := st.session_state.get("review_id"):
+        st.divider()
+        result_view(rt, review_id)
+
+
+def _choose_case(rt: Runtime, source: str) -> tuple[str, int] | None:
+    if source == "Dataset case":
+        keys = [k for k in rt.service.cases() if not k[0].startswith(UPLOAD_PREFIX)]
+        return st.selectbox("Case", keys, format_func=lambda k: _case_label(rt, k))
+    if source == "Upload JSON":
+        uploaded = st.file_uploader("Submission JSON", type=["json"])
+        raw = uploaded.getvalue().decode("utf-8", errors="replace") if uploaded else None
+    else:
+        raw = st.text_area(
+            "Submission JSON", height=240, placeholder='{"robot": {...}, "deployment_plan": {...}}'
+        )
+    if not raw:
+        uploads = [k for k in rt.service.cases() if k[0].startswith(UPLOAD_PREFIX)]
+        if uploads:
+            return st.selectbox(
+                "Or a previous upload", uploads, format_func=lambda k: _case_label(rt, k)
+            )
+        return None
+    try:
+        key = rt.service.submit(json.loads(raw))
+    except json.JSONDecodeError as e:
+        st.error(f"Not valid JSON: {e}")
+        return None
+    except UnsupportedSubmission as e:
+        st.error(
+            "Unsupported submission: RoboGuard reviews indoor AMR deployment submissions only."
+        )
+        st.text(str(e))
+        return None
+    st.success(f"Submission accepted as {key[0]}")
+    return key
+
+
+def _run(rt: Runtime, key: tuple[str, int]) -> None:
+    if not rt.review_lock.acquire(blocking=False):
+        st.warning("Another review started just now; try again when it finishes.")
+        return
+    try:
+        with st.status("Running review…", expanded=True) as status:
+
+            def show(event: TrajectoryEvent) -> None:
+                detail = f" | {event.detail[:200]}" if event.detail else ""
+                status.text(f"[round {event.round}] {event.actor}: {event.action}{detail}")
+
+            review_id = asyncio.run(rt.service.review(key, on_event=show))
+            detail = rt.service.detail(review_id)
+            ok = detail is not None and detail.summary.status == COMPLETED
+            status.update(
+                label="Review complete" if ok else "Review failed",
+                state="complete" if ok else "error",
+            )
+    finally:
+        rt.review_lock.release()
+    st.session_state["review_id"] = review_id
+
+
+# ============================================================================ history page
+
+
+def history_page(rt: Runtime) -> None:
+    st.title("Review history")
+    case_filter = st.text_input("Filter by case ID", placeholder="case-071").strip() or None
+    reviews = rt.service.history(limit=200, case_id=case_filter)
+    if not reviews:
+        st.info("No reviews yet. Run one from the Review page.")
+        return
+    rows = [
+        {
+            "started": r.started_at.strftime("%Y-%m-%d %H:%M"),
+            "case": r.case_id,
+            "rev": r.revision,
+            "status": r.status,
+            "assessment": r.assessment,
+            "tier": r.highest_tier,
+            "proposed action": r.primary_action,
+            "human review": r.requires_human_review,
+            "model": r.model,
+        }
+        for r in reviews
+    ]
+    selection = st.dataframe(rows, hide_index=True, on_select="rerun", selection_mode="single-row")
+    picked = selection.selection.rows
+    if picked:
+        st.divider()
+        result_view(rt, reviews[picked[0]].id)
+
+
+# ============================================================================ result view
+
+
+def result_view(rt: Runtime, review_id: str) -> None:
+    detail = rt.service.detail(review_id)
+    if detail is None:
+        st.error("Review not found.")
+        return
+    s = detail.summary
+    st.subheader(f"Review of {s.case_id} (revision {s.revision})")
+    if s.status == FAILED:
+        st.error(
+            "The review could not complete because of a system error. No decision was recorded."
+        )
+        st.code(detail.error or "", language=None)
+        return
+    if s.status == RUNNING:
+        st.info("This review has not finished (it may have been interrupted).")
+        return
+
+    _headline(detail)
+    tabs = st.tabs(["Rules", "Findings and evidence", "Trajectory", "Provenance and audit"])
+    with tabs[0]:
+        _rules(rt, detail)
+    with tabs[1]:
+        _findings(rt, detail)
+    with tabs[2]:
+        st.dataframe(detail.trajectory, hide_index=True)
+    with tabs[3]:
+        _provenance(rt, detail)
+
+
+def _headline(detail: ReviewDetail) -> None:
+    d = detail.decision or {}
+    label, color = ASSESSMENT_LABELS.get(d.get("assessment"), (d.get("assessment"), "gray"))
+    st.badge(label, color=color)
+    cols = st.columns(3)
+    cols[0].metric("Highest confirmed tier", d.get("highest_tier") or "None")
+    cols[1].metric("Proposed action", d.get("primary_action"))
+    cols[2].metric("Human review", "Required" if d.get("requires_human_review") else "Not required")
+    st.caption(
+        "The proposed action is recorded, not executed. Approving or rejecting it is handled "
+        "outside this alpha. RoboGuard performs documentary review only; it does not certify "
+        "safety or authorize deployment."
+    )
+    if reasons := d.get("review_reasons"):
+        st.text("Why review is required:\n" + "\n".join(f"- {r}" for r in reasons))
+    if questions := d.get("unresolved_questions"):
+        st.write("**Unresolved questions**")
+        st.dataframe(
+            [
+                {
+                    "rule": q["rule_id"],
+                    "subject": q["subject_id"],
+                    "evidence needed": "; ".join(q["requested_evidence"]) or "(manual assessment)",
+                }
+                for q in questions
+            ],
+            hide_index=True,
+        )
+
+
+def _rules(rt: Runtime, detail: ReviewDetail) -> None:
+    outcomes = (detail.decision or {}).get("rule_outcomes", {})
+    st.dataframe(
+        [
+            {
+                "rule": rid,
+                "title": rt.pack.rules[rid].title if rid in rt.pack.rules else "",
+                "tier": o["tier_id"],
+                "status": o["status"],
+                "failed subjects": ", ".join(o["failed_subjects"]),
+                "unresolved subjects": ", ".join(o["unknown_subjects"] + o["pending_subjects"]),
+                "notes": "; ".join(o["notes"]),
+            }
+            for rid, o in outcomes.items()
+        ],
+        hide_index=True,
+    )
+
+
+def _evidence_value(rt: Runtime, key: tuple[str, int], ref: dict[str, Any]) -> str:
+    if key not in rt.store.case_keys():
+        return "(case content unavailable)"
+    found, value = rt.store.resolve(key, ref["artifact"], ref["locator"])
+    if not found:
+        return "(reference does not resolve)"
+    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+    return text if len(text) <= MAX_EVIDENCE_CHARS else text[:MAX_EVIDENCE_CHARS] + " …"
+
+
+def _findings(rt: Runtime, detail: ReviewDetail) -> None:
+    key = (detail.summary.case_id, detail.summary.revision)
+    outcomes = (detail.decision or {}).get("rule_outcomes", {})
+    by_rule: dict[str, list[dict]] = {}
+    for f in detail.findings:
+        by_rule.setdefault(f["rule_id"], []).append(f)
+    for rid, outcome in outcomes.items():
+        title = rt.pack.rules[rid].title if rid in rt.pack.rules else ""
+        with st.expander(f"{rid} · {title} · {outcome['status']}"):
+            for f in by_rule.get(rid, []):
+                st.write(f"**{f['subject_id']}**: {f['status']} (by {f['agent']})")
+                st.text(f["rationale"])
+                for ref in f["evidence"]:
+                    st.caption(f"Evidence: {ref['artifact']} {ref['locator']}")
+                    st.code(_evidence_value(rt, key, ref), language=None, wrap_lines=True)
+                if f["inspected_scope"]:
+                    st.caption("Inspected scope: " + "; ".join(f["inspected_scope"]))
+                if f["requested_evidence"]:
+                    st.caption("Evidence requested: " + "; ".join(f["requested_evidence"]))
+            if not by_rule.get(rid):
+                st.text("No finding recorded for this rule.")
+
+
+def _provenance(rt: Runtime, detail: ReviewDetail) -> None:
+    ctx = (detail.decision or {}).get("context", {})
+    st.json(
+        {
+            "review_id": detail.summary.id,
+            "policy": detail.policy,
+            "policy_sha256": ctx.get("policy_sha256"),
+            "reference_date": detail.reference_date,
+            "evidence_snapshot_id": ctx.get("evidence_snapshot_id"),
+            "model": detail.summary.model,
+            "usage": detail.usage,
+            "decision_digest": detail.decision_digest,
+            "halted_reason": detail.halted_reason,
+            "human_review_task": detail.review_task,
+        }
+    )
+    st.write("**Audit events**")
+    st.dataframe(rt.service.repo.events(detail.summary.id), hide_index=True)
+    st.write("**Specialist tasks**")
+    st.dataframe(
+        [
+            {
+                "round": t["round"],
+                "task": t["task"]["task_id"],
+                "specialist": t["specialist"],
+                "accepted": len(t["accepted"]),
+                "rejected": len(t["rejected"]),
+                "error": t["error"],
+                "model calls": t["model_calls"],
+                "tool calls": t["tool_calls"],
+            }
+            for t in detail.tasks
+        ],
+        hide_index=True,
+    )

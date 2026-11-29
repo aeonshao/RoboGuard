@@ -1,0 +1,69 @@
+"""Reviewer UI tests: the real Streamlit script, headless, with a fake model and SQLite."""
+
+from pathlib import Path
+
+import pytest
+import streamlit as st
+from fakes import FakeReviewModel
+from streamlit.testing.v1 import AppTest
+
+import roboguard.app.runtime as runtime_module
+
+MAIN = Path(__file__).resolve().parents[1] / "src" / "roboguard" / "app" / "main.py"
+TIMEOUT = 120
+
+
+@pytest.fixture
+def app(tmp_path, monkeypatch):
+    real_build = runtime_module.build_runtime
+    built = []
+
+    def build_for_test():
+        rt = real_build(
+            model=FakeReviewModel(),
+            model_name="fake",
+            database_url=f"sqlite:///{tmp_path / 'ui.db'}",
+        )
+        built.append(rt)
+        return rt
+
+    monkeypatch.setattr(runtime_module, "build_runtime", build_for_test)
+    st.cache_resource.clear()
+    at = AppTest.from_file(str(MAIN), default_timeout=TIMEOUT)
+    yield at
+    for rt in built:
+        rt.close()
+    st.cache_resource.clear()
+
+
+def test_review_page_runs_a_case_and_shows_the_decision(app):
+    app.run()
+    assert not app.exception
+    assert app.title[0].value == "Review a deployment submission"
+    assert app.selectbox[0].value[0].startswith("case-")
+
+    app.button[0].click().run()
+    assert not app.exception
+    assert any("badge[Compliant]" in m.value for m in app.markdown)
+    metrics = {m.label: m.value for m in app.metric}
+    assert metrics["Proposed action"] == "RECORD_COMPLIANT"
+    assert metrics["Human review"] == "Not required"
+    assert any("not executed" in c.value for c in app.caption)
+
+
+def test_unsupported_paste_is_rejected(app):
+    app.run()
+    app.radio[0].set_value("Paste JSON").run()
+    app.text_area[0].input('{"hello": "world"}').run()
+    assert not app.exception
+    assert any("Unsupported submission" in e.value for e in app.error)
+    assert not app.button  # nothing to run
+
+
+def test_history_lists_past_reviews(app):
+    app.run()
+    app.button[0].click().run()
+    app.switch_page("pages/history.py").run()
+    assert not app.exception
+    assert app.title[0].value == "Review history"
+    assert len(app.dataframe) == 1 and len(app.dataframe[0].value) == 1
