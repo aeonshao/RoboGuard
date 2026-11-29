@@ -52,17 +52,34 @@ def mcp_secret() -> str:
     return secret
 
 
+# ============================================================================ workflow
+
+# Planning rounds after Intake (initial investigation + follow-ups).
+MAX_ROUNDS = int(os.environ.get("ROBOGUARD_MAX_ROUNDS", "3"))
+# Dispatches per (rule, subject) pair or open rule before it is left unresolved.
+MAX_ATTEMPTS = int(os.environ.get("ROBOGUARD_MAX_ATTEMPTS", "3"))
+
 # ============================================================================ LLM
 
 # "<provider>:<model>" as accepted by LangChain's init_chat_model.
 # Dev default is local Ollama; deploy sets e.g. "google_genai:<gemini model>".
 LLM_MODEL = os.environ.get("ROBOGUARD_LLM", "ollama:qwen3.5:9b")
+# Client-side request cap shared by every model call in the process; 0 = unlimited.
+# Gemini's free tier allows 15 requests/minute, so remote providers default just below it.
+LLM_REQUESTS_PER_MINUTE = float(
+    os.environ.get("ROBOGUARD_LLM_RPM", "0" if LLM_MODEL.startswith("ollama:") else "14")
+)
 # Ollama's default context window silently truncates long prompts; set it explicitly.
 OLLAMA_NUM_CTX = int(os.environ.get("ROBOGUARD_OLLAMA_NUM_CTX", "16384"))
 # Hard cap on tokens generated per model call, so a runaway answer fails fast.
-OLLAMA_NUM_PREDICT = int(os.environ.get("ROBOGUARD_OLLAMA_NUM_PREDICT", "8192"))
+OLLAMA_NUM_PREDICT = int(os.environ.get("ROBOGUARD_OLLAMA_NUM_PREDICT", "4096"))
 # Ollama thinking mode: "true", "false", or "default" for the model's own default. Off by
 # default: with thinking on, small models can exhaust the context before answering.
 OLLAMA_REASONING = {"true": True, "false": False}.get(
     os.environ.get("ROBOGUARD_OLLAMA_REASONING", "false").lower()
+)
+
+# Concurrent specialist tasks. One local GPU serves one model call at a time.
+MAX_CONCURRENCY = int(
+    os.environ.get("ROBOGUARD_MAX_CONCURRENCY", "1" if LLM_MODEL.startswith("ollama:") else "4")
 )

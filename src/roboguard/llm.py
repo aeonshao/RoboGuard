@@ -8,16 +8,29 @@ from __future__ import annotations
 
 from langchain.chat_models import init_chat_model
 from langchain_core.language_models import BaseChatModel
+from langchain_core.rate_limiters import InMemoryRateLimiter
 
 from roboguard import config
 
 
-def chat_model(spec: str = config.LLM_MODEL) -> BaseChatModel:
-    """Deterministic-as-possible chat model for `spec` ("<provider>:<model>")."""
+def rate_limiter(requests_per_minute: float) -> InMemoryRateLimiter | None:
+    """Token bucket that spaces requests evenly; bursts are not allowed (bucket size 1)."""
+    if requests_per_minute <= 0:
+        return None
+    return InMemoryRateLimiter(
+        requests_per_second=requests_per_minute / 60, check_every_n_seconds=0.1, max_bucket_size=1
+    )
+
+
+def chat_model(
+    spec: str = config.LLM_MODEL, requests_per_minute: float = config.LLM_REQUESTS_PER_MINUTE
+) -> BaseChatModel:
+    """Deterministic-as-possible chat model for `spec` ("<provider>:<model>"). Create one per
+    process and share it: the rate limit applies per model instance."""
     provider, sep, name = spec.partition(":")
     if not sep or not name:
         raise ValueError(f"model spec must be '<provider>:<model>', got {spec!r}")
-    kwargs: dict = {"temperature": 0}
+    kwargs: dict = {"temperature": 0, "rate_limiter": rate_limiter(requests_per_minute)}
     if provider == "ollama":
         kwargs["num_ctx"] = config.OLLAMA_NUM_CTX
         kwargs["num_predict"] = config.OLLAMA_NUM_PREDICT

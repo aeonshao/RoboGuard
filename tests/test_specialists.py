@@ -23,7 +23,7 @@ from roboguard.specialists.catalog import INTAKE, INTEGRITY, SPECIALISTS, Specia
 from roboguard.specialists.middleware import NUDGE_NAME
 from roboguard.specialists.prompts import system_prompt, task_message
 from roboguard.specialists.runner import accept_evaluations, assigned_rules, run_specialist
-from roboguard.specialists.schemas import IntakeOutput, SpecialistOutput, task_schema
+from roboguard.specialists.schemas import ManifestOutput, SpecialistOutput, task_schema
 
 CASE = "case-001"
 
@@ -119,11 +119,14 @@ def test_system_prompt_contains_only_assigned_rules(pack):
     assert "Rule index" not in prompt
 
 
-def test_intake_prompt_has_rule_index_and_its_response_tool(pack):
+def test_manifest_prompt_has_rule_index_and_no_rule_bodies(pack):
     rules = assigned_rules(INTAKE, make_task(pack, INTAKE), pack)
-    prompt = system_prompt(INTAKE, pack, rules)
-    assert "Rule index" in prompt and "calling the IntakeOutput tool" in prompt
+    prompt = system_prompt(INTAKE, pack, rules, manifest=True)
+    assert "Rule index" in prompt and "calling the ManifestOutput tool" in prompt
     assert all(rid in prompt for rid in pack.rules)
+    assert not any(r.requirement in prompt for r in pack.rules.values())
+    evaluation = system_prompt(INTAKE, pack, rules)
+    assert "Rule index" not in evaluation and "calling the SpecialistOutput tool" in evaluation
 
 
 def test_task_message_lists_required_pairs_and_reference_date(pack, context, catalog):
@@ -174,6 +177,11 @@ def test_task_schema_returns_every_problem_to_the_model():
                         "claim:0",
                         evidence=[{"artifact": "case:report:01", "pointer": "/record/findings"}],
                     ),
+                    _eval(
+                        "A",
+                        "claim:0",
+                        evidence=[{"artifact": "claim:0", "pointer": "/content/claims/0"}],
+                    ),
                 ]
             }
         )
@@ -181,10 +189,11 @@ def test_task_schema_returns_every_problem_to_the_model():
     for expected in (
         "rule_id not assigned to you: B",
         "subject_id not in the catalog: claim:9",
-        "duplicate evaluations: A/submission",
+        "duplicate evaluations: A/claim:0, A/submission",
         "A/submission is FAIL but cites no evidence",
         "A/claim:0 cites submitted report case:report:01 directly; cite it as artifact "
         "'submission' with a pointer under /content/cited_reports/0",
+        "uses subject_id 'claim:0' as an artifact",
     ):
         assert expected in msg
     ok = {"evaluations": [_eval("A"), _eval("A", "claim:0", "FAIL", evidence=[],
@@ -192,9 +201,9 @@ def test_task_schema_returns_every_problem_to_the_model():
     schema.model_validate(ok)
 
 
-def test_intake_schema_requires_complete_manifest():
+def test_manifest_schema_requires_complete_manifest():
     schema = task_schema(
-        IntakeOutput,
+        ManifestOutput,
         rule_ids=["A"],
         subject_ids=["submission"],
         required_pairs=None,
@@ -203,9 +212,10 @@ def test_intake_schema_requires_complete_manifest():
     entry = {"rule_id": "A", "applicability": "APPLICABLE", "subject_ids": [],
              "justification": "j"}  # fmt: skip
     with pytest.raises(ValidationError) as e:
-        schema.model_validate({"evaluations": [_eval("A")], "manifest": [entry]})
+        schema.model_validate({"manifest": [entry, entry]})
     assert "manifest is missing rules: B" in str(e.value)
     assert "manifest A is APPLICABLE but lists no subjects" in str(e.value)
+    assert "manifest lists rules more than once: A" in str(e.value)
 
 
 def test_post_hoc_acceptance_binds_identity_and_reports_missing(pack, context, catalog):
@@ -300,6 +310,18 @@ async def test_invalid_response_is_returned_to_model_for_correction(
 
 
 @pytest.mark.anyio
+async def test_only_the_latest_failed_response_stays_in_context(pack, context, catalog, base_url):
+    rid = make_task(pack, INTEGRITY).rule_ids[0]
+    bad = [_eval(rid, "claim:999")]
+    script = [respond(bad, 1), respond(bad, 2), respond([_eval(rid)], 3)]
+    run, model = await _run(pack, context, catalog, base_url, script)
+    assert run.error is None and len(run.findings) == 1
+    third_prompt = model.received[2]
+    attempts = [m for m in third_prompt if isinstance(m, AIMessage) and m.tool_calls]
+    assert [m.tool_calls[0]["id"] for m in attempts] == ["c2"]  # c1 and its error pruned
+
+
+@pytest.mark.anyio
 async def test_narrative_answer_is_discarded_and_model_nudged(pack, context, catalog, base_url):
     rid = make_task(pack, INTEGRITY).rule_ids[0]
     script = [AIMessage(content="Let me analyse each rule in prose..."), respond([_eval(rid)])]
@@ -322,3 +344,12 @@ async def test_persistent_narration_ends_as_an_error_not_a_crash(pack, context, 
 async def test_model_failure_is_returned_as_error(pack, context, catalog, base_url):
     run, _ = await _run(pack, context, catalog, base_url, script=[])
     assert run.error and "script exhausted" in run.error
+
+
+def test_rate_limiter_spaces_requests():
+    from roboguard.llm import chat_model, rate_limiter
+
+    assert rate_limiter(0) is None
+    limiter = rate_limiter(14)
+    assert abs(limiter.requests_per_second - 14 / 60) < 1e-9 and limiter.max_bucket_size == 1
+    assert chat_model("ollama:qwen3.5:9b", requests_per_minute=30).rate_limiter is not None

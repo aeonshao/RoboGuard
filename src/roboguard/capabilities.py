@@ -12,7 +12,12 @@ from __future__ import annotations
 from collections.abc import Iterable
 
 from roboguard.policy import PolicyPack
-from roboguard.specialists.catalog import SPECIALISTS, SpecialistSpec
+from roboguard.specialists.catalog import (
+    CAPABILITY_TRAITS,
+    SPECIALISTS,
+    CapabilityTraits,
+    SpecialistSpec,
+)
 
 
 class CapabilityError(RuntimeError):
@@ -49,6 +54,16 @@ class CapabilityRegistry:
             return self._by_capability[capability]
         except KeyError:
             raise CapabilityError(f"no specialist implements {capability!r}") from None
+
+    def intake(self) -> SpecialistSpec:
+        """The specialist that builds the manifest; it runs first on every case."""
+        found = [s for s in self._by_name.values() if s.builds_manifest]
+        if len(found) != 1:
+            raise CapabilityError(f"expected exactly one intake specialist, found {len(found)}")
+        return found[0]
+
+    def traits(self, capability: str) -> CapabilityTraits:
+        return CAPABILITY_TRAITS.get(capability, CapabilityTraits())
 
     def specialist(self, name: str) -> SpecialistSpec:
         return self._by_name[name]

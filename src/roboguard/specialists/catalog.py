@@ -9,11 +9,9 @@ reaches the model only through the pinned policy pack.
 from __future__ import annotations
 
 from dataclasses import dataclass
-
-from pydantic import BaseModel
+from typing import Literal
 
 from roboguard.mcp.permissions import Role
-from roboguard.specialists.schemas import IntakeOutput, SpecialistOutput
 
 # Policy packs this code was written against: policy_id -> supported MAJOR version.
 # A MAJOR bump changes stable interfaces (see the authoring guide), so it must be
@@ -24,13 +22,47 @@ SUPPORTED_POLICIES: dict[str, frozenset[int]] = {
 
 
 @dataclass(frozen=True)
+class CapabilityTraits:
+    """Workflow facts about a capability, used by the Workflow manager.
+
+    always_screen: the capability must inspect content Intake cannot see, so Intake's
+        manifest can never close its rules as not applicable.
+    prerequisites: capabilities whose findings must exist before this one runs, because
+        its evaluation depends on them (e.g. coverage relies on report applicability).
+    computed_check: deterministic tool whose results the validator compares with this
+        capability's findings ("spec" = spec_check, "coverage" = coverage_check).
+    """
+
+    always_screen: bool = False
+    prerequisites: frozenset[str] = frozenset()
+    computed_check: Literal["spec", "coverage"] | None = None
+
+
+_AFTER_APPLICABILITY = frozenset({"report_applicability_verification"})
+
+# From docs/ARCHITECTURE.md: integrity screening always runs; incident and test screening
+# need report and incident content; coverage and external conformance consume report
+# applicability facts. Capabilities not listed have default traits.
+CAPABILITY_TRAITS: dict[str, CapabilityTraits] = {
+    "review_integrity_screening": CapabilityTraits(always_screen=True),
+    "incident_resolution_verification": CapabilityTraits(always_screen=True),
+    "test_resolution_verification": CapabilityTraits(always_screen=True),
+    "quantitative_constraint_verification": CapabilityTraits(computed_check="spec"),
+    "validation_coverage_verification": CapabilityTraits(
+        prerequisites=_AFTER_APPLICABILITY, computed_check="coverage"
+    ),
+    "external_source_verification": CapabilityTraits(prerequisites=_AFTER_APPLICABILITY),
+}
+
+
+@dataclass(frozen=True)
 class SpecialistSpec:
     name: str
     title: str
     role: Role
     capabilities: frozenset[str]
     charter: str
-    output_schema: type[BaseModel] = SpecialistOutput
+    builds_manifest: bool = False  # the Intake specialist: runs first, builds the manifest
     supported_policies: dict[str, frozenset[int]] | None = None
 
     def supports(self, policy_id: str, version: str) -> bool:
@@ -43,20 +75,21 @@ INTAKE = SpecialistSpec(
     title="Intake Specialist",
     role=Role.INTAKE,
     capabilities=frozenset({"document_completeness"}),
-    output_schema=IntakeOutput,
+    builds_manifest=True,
     charter="""\
-You run first on every case. You have two duties.
+You have two kinds of task.
 
-1. Build the manifest. For every rule in the rule index, decide whether its applicability
-   condition holds for this submission and list every catalog subject it must be evaluated
-   for. Enumerate exhaustively: every claim, citation, report, route element, exclusion,
-   declared parameter and incident that matches the rule's Subject definition. A missed
-   subject is a rule that never gets checked. You decide applicability and subjects only;
-   you do not judge whether claims are true or whether operations are compatible.
+1. Manifest task (the first task on every case). For every rule in the rule index, decide
+   whether its applicability condition holds for this submission and list every catalog
+   subject it must be evaluated for. Enumerate exhaustively: every claim, citation, report,
+   route element, exclusion, declared parameter and incident that matches the rule's
+   Subject definition. A missed subject is a rule that never gets checked. You decide
+   applicability and subjects only; you do not judge whether claims are true or whether
+   operations are compatible.
 
-2. Evaluate your assigned rules, which concern documentation completeness: whether
-   required identifiers, metadata and declarations are present, unambiguous and
-   interpretable.
+2. Evaluation task (later tasks with required pairs). Evaluate your assigned rules, which
+   concern documentation completeness: whether required identifiers, metadata and
+   declarations are present, unambiguous and interpretable.
 
 You may read submission content and report metadata only. Report contents (results, test
 conditions) are outside your scope.""",
@@ -93,9 +126,14 @@ EXTERNAL_VERIFICATION = SpecialistSpec(
 You verify claims that rely on external technical authorities (standards, specifications,
 certifications, benchmarks) using authoritative public sources.
 
-- The claims to verify, and any internal facts you need (such as whether the submission
-  documents the robot's own conformance), are given to you in the task. You have no access
-  to internal case records.
+- The claims to verify and the internal facts you need are given in the task data. You have
+  no access to internal case records and cannot retrieve more of them.
+- Internal facts in the task data (such as the cited report's stated findings) are the
+  submission's documented evidence of the robot's own conformance. Judge whether they
+  document conformance to the claimed source. Do not mark a claim UNKNOWN only because you
+  could not read more internal content than the task data provides.
+- A claim that names no external technical authority is outside your rule: evaluate it as
+  NOT_APPLICABLE, citing the claim's pointer.
 - Search with web_search using only the public designation of the source (e.g. a standard
   number and edition). Never send case identifiers, company or operator names, robot
   identifiers or submitted text.

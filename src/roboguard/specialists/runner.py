@@ -38,11 +38,14 @@ from roboguard.mcp.credentials import TokenIssuer
 from roboguard.mcp.permissions import ROLE_SERVER, Server
 from roboguard.policy import PolicyPack
 from roboguard.specialists.catalog import SpecialistSpec
-from roboguard.specialists.mcp_tools import mcp_tools
-from roboguard.specialists.middleware import RequireStructuredResponse
+from roboguard.specialists.mcp_tools import ToolObservation, mcp_tools
+from roboguard.specialists.middleware import (
+    KeepLatestFailedResponse,
+    RequireStructuredResponse,
+)
 from roboguard.specialists.prompts import system_prompt, task_message
 from roboguard.specialists.schemas import (
-    IntakeOutput,
+    ManifestOutput,
     RuleApplicability,
     SpecialistOutput,
     task_schema,
@@ -97,6 +100,7 @@ class SpecialistRun(BaseModel):
     rejected: tuple[Rejection, ...] = ()
     missing: tuple[Obligation, ...] = ()
     manifest: tuple[RuleApplicability, ...] = ()
+    observations: tuple[ToolObservation, ...] = ()
     model_calls: int = 0
     tool_calls: int = 0
     tokens: int = 0
@@ -156,9 +160,16 @@ async def run_specialist(
     mcp_url: str,
     obligations: Sequence[Obligation] | None = None,
     prior_findings: Sequence[Finding] = (),
+    notes: Sequence[str] = (),
+    build_manifest: bool = False,
     budget: Budget = Budget(),
 ) -> SpecialistRun:
+    """notes: task data prepared by the Workflow manager (e.g. claim descriptors for a
+    specialist without case access); rendered to the model as untrusted text.
+    build_manifest: run the manifest task (only for the specialist that builds manifests)."""
     rules = assigned_rules(spec, task, pack)
+    if build_manifest and not spec.builds_manifest:
+        raise ValueError(f"{spec.name} does not build manifests")
     run = SpecialistRun(task_id=task.task_id, specialist=spec.name)
 
     token = issuer.issue(spec.role, context.case_id, context.revision, task.task_id)
@@ -166,60 +177,55 @@ async def run_specialist(
     report_pointers = {
         c.subject_id.removeprefix("report:"): c.pointer for c in catalog if c.kind == "report"
     }
+    base = ManifestOutput if build_manifest else SpecialistOutput
     schema = task_schema(
-        spec.output_schema,
+        base,
         rule_ids=task.rule_ids,
         subject_ids=[c.subject_id for c in catalog],
         required_pairs=[(o.rule_id, o.subject_id) for o in obligations] if obligations else None,
         report_pointers=report_pointers,
-        manifest_rule_ids=list(pack.rules)
-        if issubclass(spec.output_schema, IntakeOutput)
-        else None,
+        manifest_rule_ids=list(pack.rules) if build_manifest else None,
     )
-    message = task_message(task, context, catalog, obligations, prior_findings)
+    message = task_message(task, context, catalog, obligations, prior_findings, notes)
     usage = _Usage(set())
+    log: list[ToolObservation] = []
     try:
-        async with mcp_tools(url, token) as tools:
+        async with mcp_tools(url, token, log) as tools:
             usage.tool_names = {t.name for t in tools}
             agent = create_agent(
                 model,
                 tools=tools,
-                system_prompt=system_prompt(spec, pack, rules),
+                system_prompt=system_prompt(spec, pack, rules, manifest=build_manifest),
                 response_format=ToolStrategy(schema, handle_errors=True),
                 middleware=[
                     ModelCallLimitMiddleware(run_limit=budget.model_calls, exit_behavior="end"),
                     ToolCallLimitMiddleware(run_limit=budget.tool_calls, exit_behavior="continue"),
-                    RequireStructuredResponse(spec.output_schema.__name__),
+                    RequireStructuredResponse(base.__name__),
+                    KeepLatestFailedResponse(base.__name__),
                 ],
             )
             state = await agent.ainvoke(
                 {"messages": [HumanMessage(message)]}, config={"callbacks": [usage]}
             )
     except Exception as e:  # model, transport or tool failure: an incomplete task
-        return run.model_copy(update={"error": f"{type(e).__name__}: {e}", **_counts(usage)})
+        error = f"{type(e).__name__}: {e}"
+        return run.model_copy(update={"error": error, "observations": tuple(log), **_counts(usage)})
 
     messages = state.get("messages", [])
-    run = run.model_copy(update=_counts(usage))
+    run = run.model_copy(update={"observations": tuple(log), **_counts(usage)})
     output = state.get("structured_response")
-    if not isinstance(output, SpecialistOutput):
-        reason = _no_response_reason(messages, usage.model_calls, budget)
-        return run.model_copy(update={"error": reason})
-
-    findings, rejected, missing = accept_evaluations(
-        output, task, context, spec, catalog, obligations
-    )
-    manifest: tuple[RuleApplicability, ...] = ()
-    if isinstance(output, IntakeOutput):
-        manifest, manifest_rejected = accept_manifest(output, pack, catalog)
-        rejected += manifest_rejected
-    return run.model_copy(
-        update={
-            "findings": findings,
-            "rejected": rejected,
-            "missing": missing,
-            "manifest": manifest,
-        }
-    )
+    if isinstance(output, ManifestOutput):
+        manifest, rejected = accept_manifest(output, pack, catalog)
+        return run.model_copy(update={"manifest": manifest, "rejected": rejected})
+    if isinstance(output, SpecialistOutput):
+        findings, rejected, missing = accept_evaluations(
+            output, task, context, spec, catalog, obligations
+        )
+        return run.model_copy(
+            update={"findings": findings, "rejected": rejected, "missing": missing}
+        )
+    reason = _no_response_reason(messages, usage.model_calls, budget)
+    return run.model_copy(update={"error": reason})
 
 
 def accept_evaluations(
@@ -284,7 +290,7 @@ def accept_evaluations(
 
 
 def accept_manifest(
-    output: IntakeOutput, pack: PolicyPack, catalog: Sequence[Subject]
+    output: ManifestOutput, pack: PolicyPack, catalog: Sequence[Subject]
 ) -> tuple[tuple[RuleApplicability, ...], tuple[Rejection, ...]]:
     """Keep manifest entries for known rules, dropping unknown subjects with a rejection.
     Rules the manifest omits are left for the Workflow manager to treat as undetermined."""

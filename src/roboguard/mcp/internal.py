@@ -10,7 +10,7 @@ Write tools for the Action Service are added to this server under a separate rol
 
 from __future__ import annotations
 
-from typing import Annotated, Any
+from typing import Annotated
 
 from fastmcp import FastMCP
 from fastmcp.server.middleware import AuthMiddleware
@@ -20,7 +20,7 @@ from roboguard.contracts import EvidenceRef, ToolOutcome, ToolResult
 from roboguard.evidence.pointer import pointer
 from roboguard.evidence.store import CaseKey, EvidenceStore
 from roboguard.mcp.credentials import authorize, caller, verifier
-from roboguard.mcp.permissions import Server, case_view, is_body_field
+from roboguard.mcp.permissions import Server, case_view
 from roboguard.tools.case_checks import check_revision as _check_revision
 from roboguard.tools.case_checks import coverage_check as _coverage_check
 from roboguard.tools.case_checks import spec_check as _spec_check
@@ -41,12 +41,6 @@ def _ref(*parts: str | int) -> EvidenceRef:
 
 def _scope(key: CaseKey, what: str) -> str:
     return f"{what} of case {key[0]} revision {key[1]}"
-
-
-def _body_readable(store: EvidenceStore, key: CaseKey, report: dict[str, Any]) -> bool:
-    aid = report.get("artifact_id")
-    has_body = any(is_body_field(k) for k in report)
-    return has_body and not store.is_unavailable(key, "report_fetch", aid)
 
 
 def build_internal_server(store: EvidenceStore, secret: str) -> FastMCP:
@@ -121,7 +115,7 @@ def build_internal_server(store: EvidenceStore, secret: str) -> FastMCP:
         scope = _scope(key, "submitted reports and internal supplemental records")
         if found := store.submitted_report(key, artifact_id):
             idx, report = found
-            if not _body_readable(store, key, report):
+            if not store.report_body_readable(key, report):
                 return ToolResult(
                     outcome=ToolOutcome.UNAVAILABLE,
                     scope=scope,
@@ -349,7 +343,7 @@ def build_internal_server(store: EvidenceStore, secret: str) -> FastMCP:
         requested = list(reports) if artifact_ids is None else artifact_ids
         not_found = [a for a in requested if a not in reports]
         known = [a for a in requested if a in reports]
-        readable = {a for a in known if _body_readable(store, key, reports[a])}
+        readable = {a for a in known if store.report_body_readable(key, reports[a])}
         scope = _scope(key, "submitted report test conditions")
         if not known:
             return ToolResult(

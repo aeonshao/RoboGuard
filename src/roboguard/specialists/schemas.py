@@ -62,8 +62,10 @@ class SubjectEvaluation(_Out):
     inspected_scope: list[str] = Field(
         default_factory=list,
         description=(
-            "For a finding based on absence: the `scope` strings of the tool results you "
-            "inspected, each of which must have had scope_complete true. Empty otherwise."
+            "For a finding based on absence (something required was not found, or nothing "
+            "prohibited was found): what you inspected in full. Each entry is either the "
+            "`scope` string of a tool result whose scope_complete was true, or the JSON pointer "
+            "of a submission field you read in full, e.g. /content/claims/0. Empty otherwise."
         ),
     )
     requested_evidence: list[str] = Field(
@@ -110,21 +112,21 @@ class RuleApplicability(_Out):
     )
 
 
-class IntakeOutput(SpecialistOutput):
+class ManifestOutput(_Out):
     manifest: list[RuleApplicability] = Field(
         description="Exactly one entry for every rule in the rule index, in index order."
     )
 
 
 def task_schema(
-    base: type[SpecialistOutput],
+    base: type[SpecialistOutput] | type[ManifestOutput],
     *,
     rule_ids: Collection[str],
     subject_ids: Collection[str],
     required_pairs: Collection[tuple[str, str]] | None,
     manifest_rule_ids: Sequence[str] | None,
     report_pointers: Mapping[str, str] | None = None,
-) -> type[SpecialistOutput]:
+) -> type[BaseModel]:
     """`base` plus a validator bound to one task. A violation is returned to the model as
     a correction request, so it can fix the response instead of having parts dropped.
 
@@ -137,19 +139,25 @@ def task_schema(
     report_pointers = dict(report_pointers or {})
     required = set(required_pairs) if required_pairs is not None else None
 
-    def check(self: SpecialistOutput) -> SpecialistOutput:
+    def check(self):
         problems: list[str] = []
-        pairs = [(e.rule_id, e.subject_id) for e in self.evaluations]
+        evaluations = getattr(self, "evaluations", [])
+        pairs = [(e.rule_id, e.subject_id) for e in evaluations]
         if bad := sorted({r for r, _ in pairs} - rules):
             problems.append(f"rule_id not assigned to you: {', '.join(bad)}")
         if bad := sorted({s for _, s in pairs} - subjects):
             problems.append(f"subject_id not in the catalog: {', '.join(bad)}")
         if dup := sorted({p for p in pairs if pairs.count(p) > 1}):
             problems.append("duplicate evaluations: " + ", ".join(f"{r}/{s}" for r, s in dup))
-        for e in self.evaluations:
+        for e in evaluations:
             where = f"{e.rule_id}/{e.subject_id}"
             for c in e.evidence:
-                if c.artifact in report_pointers:
+                if c.artifact in subjects and c.artifact != "submission":
+                    problems.append(
+                        f"{where} uses subject_id {c.artifact!r} as an artifact; submitted "
+                        "content is cited as artifact 'submission' with a /content pointer"
+                    )
+                elif c.artifact in report_pointers:
                     problems.append(
                         f"{where} cites submitted report {c.artifact} directly; cite it as "
                         f"artifact 'submission' with a pointer under {report_pointers[c.artifact]}"
@@ -163,17 +171,22 @@ def task_schema(
                 problems.append(f"{where} is {e.status} but cites no evidence")
             if e.status == "FAIL" and not (e.evidence or e.inspected_scope):
                 problems.append(f"{where} is FAIL but cites no evidence and no inspected_scope")
-        if required is not None:
+        if required is not None and isinstance(self, SpecialistOutput):
             if miss := sorted(required - set(pairs)):
                 problems.append("missing required pairs: " + ", ".join(f"{r}/{s}" for r, s in miss))
             if extra := sorted(set(pairs) - required):
                 problems.append("pairs not requested: " + ", ".join(f"{r}/{s}" for r, s in extra))
-        if manifest_rule_ids is not None and isinstance(self, IntakeOutput):
+        if manifest_rule_ids is not None and isinstance(self, ManifestOutput):
             listed = [m.rule_id for m in self.manifest]
             if miss := [r for r in manifest_rule_ids if r not in listed]:
                 problems.append(f"manifest is missing rules: {', '.join(miss)}")
             if extra := sorted(set(listed) - set(manifest_rule_ids)):
                 problems.append(f"manifest has unknown rules: {', '.join(extra)}")
+            if dup := sorted({r for r in listed if listed.count(r) > 1}):
+                problems.append(
+                    f"manifest lists rules more than once: {', '.join(dup)}; give exactly one "
+                    "entry per rule, listing all of its subjects in subject_ids"
+                )
             for m in self.manifest:
                 if bad := sorted(set(m.subject_ids) - subjects):
                     problems.append(
