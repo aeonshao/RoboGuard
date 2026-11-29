@@ -42,11 +42,18 @@ class Runtime:
         self._stack.close()
 
 
+class ConfigurationError(RuntimeError):
+    """A required deployment setting is missing."""
+
+
 def build_runtime(
     model: BaseChatModel | None = None,
     model_name: str = config.LLM_MODEL,
     database_url: str = config.DATABASE_URL,
 ) -> Runtime:
+    if config.ENV == "deploy" and database_url.startswith("sqlite"):
+        # A local file is erased whenever a hosted container restarts: refuse to lose history.
+        raise ConfigurationError("ROBOGUARD_DATABASE_URL must be set when ROBOGUARD_ENV=deploy")
     pack = PolicyRegistry().load(
         config.POLICY_ID, config.POLICY_VERSION, allow_draft=config.ALLOW_DRAFT_POLICY
     )

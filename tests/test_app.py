@@ -82,3 +82,11 @@ def test_startup_failure_shows_a_configuration_page(monkeypatch):
     assert at.title[0].value == "RoboGuard is not configured correctly"
     assert any("ROBOGUARD_ALLOW_DRAFT_POLICY" in i.value for i in at.info)
     st.cache_resource.clear()
+
+
+def test_deploy_mode_refuses_ephemeral_sqlite(monkeypatch, tmp_path):
+    monkeypatch.setattr(runtime_module.config, "ENV", "deploy")
+    with pytest.raises(runtime_module.ConfigurationError, match="ROBOGUARD_DATABASE_URL"):
+        runtime_module.build_runtime(
+            model=FakeReviewModel(), database_url=f"sqlite:///{tmp_path}/x.db"
+        )

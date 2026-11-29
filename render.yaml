@@ -1,6 +1,6 @@
 # Render Blueprint for the RoboGuard reviewer app (FP3 alpha).
-# Dashboard: New > Blueprint > select this repository. Secrets marked sync: false are
-# entered in the dashboard and never stored in the repository.
+# Dashboard: New > Blueprint > select this repository. Non-secret settings are baked into
+# docker/Dockerfile; only the two secrets below are entered in the dashboard.
 services:
   - type: web
     name: roboguard
@@ -11,16 +11,6 @@ services:
     region: oregon            # same region as the Supabase project (us-west-2)
     healthCheckPath: /_stcore/health
     envVars:
-      - key: ROBOGUARD_ENV
-        value: deploy         # forces LangSmith tracing off
-      - key: ROBOGUARD_LLM
-        value: google_genai:gemini-3.5-flash-lite
-      - key: ROBOGUARD_LLM_RPM
-        value: "14"           # Gemini free tier allows 15 requests/minute
-      - key: ROBOGUARD_REFERENCE_DATE
-        value: "2026-11-27"   # frozen reference date of dataset 1.1.0
-      - key: ROBOGUARD_ALLOW_DRAFT_POLICY
-        value: "true"         # policy 1.1.0 is still a draft; remove once adopted
       - key: GOOGLE_API_KEY
         sync: false
       - key: ROBOGUARD_DATABASE_URL

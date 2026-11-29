@@ -14,6 +14,7 @@ st.set_page_config(page_title="RoboGuard", page_icon="🛡️", layout="wide")
 # Configuration hints shown to the operator for known startup failures.
 STARTUP_HINTS = {
     "is a draft": "Set ROBOGUARD_ALLOW_DRAFT_POLICY=true to run the draft policy pack.",
+    "roboguard_database_url": "Set ROBOGUARD_DATABASE_URL to the Supabase session pooler URL.",
     "connection": "Check ROBOGUARD_DATABASE_URL and that the Supabase project is not paused.",
     "api key": "Check GOOGLE_API_KEY.",
 }
