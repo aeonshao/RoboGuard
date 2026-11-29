@@ -11,6 +11,7 @@ injected text cannot format itself, add links or impersonate interface elements.
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
 from typing import Any
 
@@ -47,7 +48,9 @@ def review_page(rt: Runtime) -> None:
         f"Policy {rt.pack.policy_id} {rt.pack.version} ({rt.pack.status}) · "
         f"model {rt.model_name} · reference date {config.REFERENCE_DATE or 'today'}"
     )
-    source = st.radio("Submission", ["Dataset case", "Upload JSON", "Paste JSON"], horizontal=True)
+    unlocked = _access_granted()
+    sources = ["Dataset case", "Upload JSON", "Paste JSON"] if unlocked else ["Dataset case"]
+    source = st.radio("Submission", sources, horizontal=True)
     key = _choose_case(rt, source)
     if key is None:
         return
@@ -61,12 +64,33 @@ def review_page(rt: Runtime) -> None:
             "Another review is running. Reviews run one at a time to respect the model's "
             "rate limit."
         )
-    if st.button("Run review", type="primary", disabled=busy):
+    if st.button("Run review", type="primary", disabled=busy or not unlocked):
         _run(rt, key)
 
     if review_id := st.session_state.get("review_id"):
         st.divider()
         result_view(rt, review_id)
+
+
+def _access_granted() -> bool:
+    """True if no access code is configured or this session has entered it."""
+    if config.ACCESS_CODE is None or st.session_state.get("access_granted"):
+        return True
+    placeholder = st.empty()
+    with placeholder.form("access"):
+        st.write(
+            "Running reviews and uploading submissions require an access code. "
+            "Review history is open to everyone."
+        )
+        code = st.text_input("Access code", type="password")
+        submitted = st.form_submit_button("Unlock")
+    if submitted and hmac.compare_digest(code.encode(), config.ACCESS_CODE.encode()):
+        st.session_state["access_granted"] = True
+        placeholder.empty()
+        return True
+    if submitted:
+        st.error("Incorrect access code.")
+    return False
 
 
 def _choose_case(rt: Runtime, source: str) -> tuple[str, int] | None:

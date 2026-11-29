@@ -90,3 +90,31 @@ def test_deploy_mode_refuses_ephemeral_sqlite(monkeypatch, tmp_path):
         runtime_module.build_runtime(
             model=FakeReviewModel(), database_url=f"sqlite:///{tmp_path}/x.db"
         )
+
+
+def _button(app, label):
+    return next(b for b in app.button if b.label == label)
+
+
+def test_access_code_gates_running_and_uploading(app, monkeypatch):
+    monkeypatch.setattr(runtime_module.config, "ACCESS_CODE", "open-sesame")
+    app.run()
+    assert _button(app, "Run review").disabled
+    assert app.radio[0].options == ["Dataset case"]  # no upload or paste
+    app.text_input[0].input("wrong")  # type and submit in one step, as in a browser
+    _button(app, "Unlock").click().run()
+    assert any("Incorrect access code" in e.value for e in app.error)
+    assert _button(app, "Run review").disabled
+    app.text_input[0].input("open-sesame")
+    _button(app, "Unlock").click().run()
+    assert not app.exception
+    assert not _button(app, "Run review").disabled
+    assert not any(b.label == "Unlock" for b in app.button)
+    assert app.radio[0].options == ["Dataset case", "Upload JSON", "Paste JSON"]
+
+
+def test_history_is_open_without_the_code(app, monkeypatch):
+    monkeypatch.setattr(runtime_module.config, "ACCESS_CODE", "open-sesame")
+    app.run()
+    app.switch_page("screens/history.py").run()
+    assert not app.exception and app.title[0].value == "Review history"

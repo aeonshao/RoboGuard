@@ -62,6 +62,12 @@ def mcp_secret() -> str:
     return secret
 
 
+# ============================================================================ access
+
+# When set, running reviews and uploading submissions require this code (history stays
+# open). Protects a public deployment's model quota. Secret: set it on the platform only.
+ACCESS_CODE = os.environ.get("ROBOGUARD_ACCESS_CODE") or None
+
 # ============================================================================ storage
 
 # SQLAlchemy URL. Plain postgres:// URLs (e.g. Supabase) are accepted. Deployments must
