@@ -318,19 +318,6 @@ class ReviewRepository:
                 actor=reviewer,
             )
             s.add(self._precedent_row(record))
-            s.add(
-                self._event(
-                    review_id,
-                    "REVIEWER_PRECEDENT_RECORDED",
-                    reviewer,
-                    {
-                        "assessment": assessment,
-                        "highest_tier": highest_tier,
-                        "rule_ids": list(record.rule_ids),
-                        "reason": reason,
-                    },
-                )
-            )
         return record
 
     # ======================================================================== reads

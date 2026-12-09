@@ -99,6 +99,5 @@ class ReviewState(TypedDict, total=False):
     # precedent search, done just before decide
     case_description: str
     case_embedding: list[float] | None  # None when the embedding call failed
-    embedding_model: str
     precedents: list[PrecedentMatch]
     decision: DecisionProposal | None

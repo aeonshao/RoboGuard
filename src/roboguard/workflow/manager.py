@@ -94,9 +94,6 @@ class ReviewDeps:
     # Precedent search runs only when both a store and an embeddings model are given.
     precedents: PrecedentStore | None = None
     embedder: Embeddings | None = None
-    embedding_model: str = config.EMBEDDING_MODEL
-    precedent_top_k: int = config.PRECEDENT_TOP_K
-    precedent_min_similarity: float = config.PRECEDENT_MIN_SIMILARITY
 
 
 def pin_case(
@@ -712,7 +709,6 @@ class ReviewManager:
         result: dict = {
             "case_description": description,
             "case_embedding": None,
-            "embedding_model": self.d.embedding_model,
             "precedents": [],
         }
         if self.d.precedents is None or self.d.embedder is None:
@@ -724,9 +720,9 @@ class ReviewManager:
                 vector,
                 policy_id=ctx.policy_id,
                 policy_version=ctx.policy_version,
-                embedding_model=self.d.embedding_model,
-                top_k=self.d.precedent_top_k,
-                min_similarity=self.d.precedent_min_similarity,
+                embedding_model=config.EMBEDDING_MODEL,
+                top_k=config.PRECEDENT_TOP_K,
+                min_similarity=config.PRECEDENT_MIN_SIMILARITY,
             )
         except Exception as e:  # a failed search must not stop the review: decide without
             result["trajectory"] = self._event(
@@ -744,7 +740,7 @@ class ReviewManager:
             state,
             MANAGER,
             f"found {len(matches)} similar past decisions",
-            found or f"none at or above similarity {self.d.precedent_min_similarity}",
+            found or f"none at or above similarity {config.PRECEDENT_MIN_SIMILARITY}",
         )
         return result
 

@@ -80,7 +80,6 @@ class ActionService:
             proposed,
             state.get("case_description", ""),
             state.get("case_embedding"),
-            state.get("embedding_model", ""),
         )
         self.repo.record_decision(
             review_id, proposed, digest, actor=ACTOR, events=events, precedent=precedent

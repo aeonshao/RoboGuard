@@ -113,16 +113,15 @@ MAX_CONCURRENCY = int(
 
 # ============================================================================ precedents
 
-# "<provider>:<model>" as accepted by LangChain's init_embeddings. Follows the chat
-# provider by default so a deployment needs only one key.
-DEFAULT_EMBEDDINGS = (
+# Embeddings model for precedent search, "<provider>:<model>" as accepted by LangChain's
+# init_embeddings. Follows the chat provider, so a deployment needs only one key.
+EMBEDDING_MODEL = (
     "ollama:nomic-embed-text"
     if LLM_MODEL.startswith("ollama:")
     else "google_genai:gemini-embedding-001"
 )
-EMBEDDING_MODEL = os.environ.get("ROBOGUARD_EMBEDDINGS", DEFAULT_EMBEDDINGS)
 # How many past decisions to retrieve per case, and the lowest cosine similarity that
 # counts as "similar facts". Descriptions share one template, so unrelated cases still
 # score fairly high; check the cutoff against real scores when the embedding model changes.
-PRECEDENT_TOP_K = int(os.environ.get("ROBOGUARD_PRECEDENT_TOP_K", "3"))
-PRECEDENT_MIN_SIMILARITY = float(os.environ.get("ROBOGUARD_PRECEDENT_MIN_SIMILARITY", "0.85"))
+PRECEDENT_TOP_K = 3
+PRECEDENT_MIN_SIMILARITY = 0.85

@@ -306,13 +306,6 @@ def _findings(rt: Runtime, detail: ReviewDetail) -> None:
 
 def _precedents(detail: ReviewDetail) -> None:
     used = (detail.decision or {}).get("precedents_used", [])
-    st.caption(
-        f"Past decisions whose case description is most similar to this one (cosine "
-        f"similarity of embeddings, at least {config.PRECEDENT_MIN_SIMILARITY}, top "
-        f"{config.PRECEDENT_TOP_K}). Reviewer decisions are listed first. A reviewer decision "
-        f"that differs from this proposal sends the case to a reviewer; precedents never "
-        f"change the verdict."
-    )
     if not used:
         st.text("No similar past decision was found for this case.")
         return
@@ -331,10 +324,6 @@ def _precedents(detail: ReviewDetail) -> None:
         ],
         hide_index=True,
     )
-    for p in used:
-        with st.expander(f"Why {p['case_id']} was retrieved ({p['similarity']:.2f})"):
-            st.caption("Description of the past case, the text that was compared")
-            st.text(p["description"])
 
 
 def _provenance(rt: Runtime, detail: ReviewDetail) -> None:

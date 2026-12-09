@@ -24,6 +24,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from roboguard import config
 from roboguard.contracts import (
     DecisionProposal,
     Finding,
@@ -196,44 +197,36 @@ def rank_precedents(
     top_k: int,
     min_similarity: float,
 ) -> list[PrecedentMatch]:
-    """The best `top_k` precedents at or above `min_similarity`.
+    """The `top_k` most similar precedents at or above `min_similarity`, closest first.
 
-    candidates are (precedent_id, record) pairs in the order they were saved. A review keeps
-    one precedent: its latest reviewer decision if there is one, else its system decision.
-    Reviewer decisions rank ahead of system decisions, then higher similarity comes first,
-    because a person correcting the system is the strongest evidence there is.
+    candidates are (precedent_id, record) pairs. A reviewed case has two rows with the same
+    embedding, the system's and the reviewer's, so both can be returned, the reviewer's
+    first. Only the reviewer's can send the new case to review (see disagreement_reasons).
     """
-    best_per_review: dict[str, PrecedentMatch] = {}
+    matches = []
     for precedent_id, record in candidates:
         if record.embedding is None:
             continue  # embedding failed when this decision was saved
         similarity = cosine_similarity(vector, record.embedding)
         if similarity < min_similarity:
             continue
-        match = PrecedentMatch(
-            precedent_id=precedent_id,
-            review_id=record.review_id,
-            case_id=record.case_id,
-            source=record.source,
-            assessment=record.assessment,
-            highest_tier=record.highest_tier,
-            rule_ids=record.rule_ids,
-            reason=record.reason,
-            description=record.description,
-            similarity=round(similarity, 4),
+        matches.append(
+            PrecedentMatch(
+                precedent_id=precedent_id,
+                review_id=record.review_id,
+                case_id=record.case_id,
+                source=record.source,
+                assessment=record.assessment,
+                highest_tier=record.highest_tier,
+                rule_ids=record.rule_ids,
+                reason=record.reason,
+                description=record.description,
+                similarity=round(similarity, 4),
+            )
         )
-        kept = best_per_review.get(record.review_id)
-        reviewer_already_kept = kept is not None and kept.source is PrecedentSource.REVIEWER
-        if reviewer_already_kept and record.source is PrecedentSource.SYSTEM:
-            continue  # a system decision never replaces the reviewer's
-        best_per_review[record.review_id] = match
-
-    ranked = sorted(
-        best_per_review.values(),
-        key=lambda m: (m.source is PrecedentSource.REVIEWER, m.similarity),
-        reverse=True,
-    )
-    return ranked[:top_k]
+    # on a tie (the two rows of one reviewed case), the reviewer's row comes first
+    matches.sort(key=lambda m: (m.similarity, m.source is PrecedentSource.REVIEWER), reverse=True)
+    return matches[:top_k]
 
 
 # ============================================================================ decisions
@@ -284,7 +277,6 @@ def system_record(
     decision: DecisionProposal,
     description: str,
     embedding: list[float] | None,
-    embedding_model: str,
 ) -> PrecedentRecord:
     """The precedent saved when the Action Service records a system decision."""
     ctx = decision.context
@@ -300,7 +292,7 @@ def system_record(
         reason=system_reason(decision),
         description=description,
         embedding=embedding,
-        embedding_model=embedding_model,
+        embedding_model=config.EMBEDDING_MODEL,
     )
 
 

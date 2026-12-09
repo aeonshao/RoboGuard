@@ -2,7 +2,7 @@
 
 Architecture placement: shared by every LLM component (specialists, Supervisor,
 Adjudicator) and by precedent search, which needs an embeddings model. Switching Ollama <->
-Gemini is a ROBOGUARD_LLM (and ROBOGUARD_EMBEDDINGS) change, not a code change.
+Gemini is a ROBOGUARD_LLM change, not a code change; the embeddings model follows it.
 """
 
 from __future__ import annotations
