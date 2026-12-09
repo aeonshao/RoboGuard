@@ -294,6 +294,33 @@ class UnresolvedQuestion(_Frozen):
     requested_evidence: tuple[str, ...] = ()
 
 
+class PrecedentSource(StrEnum):
+    """Who settled a past decision. A reviewer's decision outranks the system's."""
+
+    SYSTEM = "SYSTEM"
+    REVIEWER = "REVIEWER"
+
+
+class PrecedentMatch(_Frozen):
+    """A past decision retrieved for a new case because its facts are similar.
+
+    Architecture: produced by the precedent search (roboguard.precedents), given to the
+    Policy Engine before it decides, embedded in the DecisionProposal and shown to the
+    reviewer. `description` and `reason` are display text only: no agent reads them.
+    """
+
+    precedent_id: int
+    review_id: str
+    case_id: str
+    source: PrecedentSource
+    assessment: str
+    highest_tier: str | None
+    rule_ids: tuple[str, ...] = Field(description="rules that failed in the past decision")
+    reason: str
+    description: str
+    similarity: float = Field(description="cosine similarity to the new case, 0 to 1")
+
+
 class DecisionProposal(_Frozen):
     """The Policy Engine's proposed disposition for one case revision.
 
@@ -313,6 +340,7 @@ class DecisionProposal(_Frozen):
     requires_human_review: bool
     review_reasons: tuple[str, ...] = ()
     unresolved_questions: tuple[UnresolvedQuestion, ...] = ()
+    precedents_used: tuple[PrecedentMatch, ...] = ()
 
     def digest(self) -> str:
         """Canonical content hash. Excludes decision_id and created_at, which do not

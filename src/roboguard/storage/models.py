@@ -109,6 +109,31 @@ class ReviewTaskRow(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
+class PrecedentRow(Base):
+    """A past decision kept for retrieval: one row per system decision and per reviewer
+    decision. Rows are inserted, never updated, so a reviewer's correction sits next to the
+    system decision it replaced."""
+
+    __tablename__ = "precedents"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    review_id: Mapped[str] = mapped_column(ForeignKey("reviews.id"), index=True)
+    case_id: Mapped[str] = mapped_column(String(64))
+    policy_id: Mapped[str] = mapped_column(String(128))
+    policy_version: Mapped[str] = mapped_column(String(32))
+    source: Mapped[str] = mapped_column(String(16))  # SYSTEM | REVIEWER
+    assessment: Mapped[str] = mapped_column(String(32))
+    highest_tier: Mapped[str | None] = mapped_column(String(16))
+    rule_ids: Mapped[list] = mapped_column(JSON)  # rules that failed
+    reason: Mapped[str] = mapped_column(Text)
+    description: Mapped[str] = mapped_column(Text)
+    # Vectors are only compared with vectors from the same model, so the model is stored too.
+    embedding: Mapped[list | None] = mapped_column(JSON)
+    embedding_model: Mapped[str] = mapped_column(String(128))
+    actor: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class AuditEventRow(Base):
     """Append-only ledger. Rows are inserted, never updated or deleted."""
 

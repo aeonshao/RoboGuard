@@ -4,7 +4,8 @@ Architecture placement: "Action Service (deterministic)". Before recording, it r
 the decision with the Policy Engine from the run's obligations and current findings and
 refuses to record a proposal whose digest differs, so no model output and no tampering
 between finalization and recording can change a decision. Recording also opens a human
-review task when the decision requires one.
+review task when the decision requires one, and saves the decision as a precedent so
+later similar cases can retrieve it.
 
 Alpha scope (FP3 "safe execution"): proposed actions are recorded but never executed; the
 audit ledger says so explicitly. Reviewer approval bound to the decision digest, and
@@ -16,6 +17,7 @@ from __future__ import annotations
 from roboguard.contracts import DecisionProposal
 from roboguard.policy import PolicyPack
 from roboguard.policy_engine import decide
+from roboguard.precedents import system_record
 from roboguard.storage.repository import ReviewRepository
 from roboguard.workflow.state import ReviewState, current_findings
 
@@ -39,6 +41,7 @@ class ActionService:
             state["obligations"],
             current_findings(state),
             halted_reason=state.get("halted_reason"),
+            precedents=state.get("precedents", []),
             decision_id=proposed.decision_id,
             now=proposed.created_at,
         )
@@ -72,5 +75,13 @@ class ActionService:
         ]
         if proposed.requires_human_review:
             events.append(("REVIEW_TASK_OPENED", {"reasons": list(proposed.review_reasons)}))
-        self.repo.record_decision(review_id, proposed, digest, actor=ACTOR, events=events)
+        precedent = system_record(
+            review_id,
+            proposed,
+            state.get("case_description", ""),
+            state.get("case_embedding"),
+        )
+        self.repo.record_decision(
+            review_id, proposed, digest, actor=ACTOR, events=events, precedent=precedent
+        )
         return proposed
