@@ -2,8 +2,9 @@
 
 Architecture placement: composition root. Builds, once per process, everything a review
 needs: evidence store, the in-process MCP servers (localhost only, random port, fresh
-token secret), database, pinned policy pack, capability registry, chat model and review
-service. The UI holds one Runtime and never constructs these itself.
+token secret), database, pinned policy pack, capability registry, chat model, embeddings
+model for precedent search, and review service. The UI holds one Runtime and never
+constructs these itself.
 """
 
 from __future__ import annotations
@@ -13,12 +14,13 @@ import secrets
 import threading
 from dataclasses import dataclass, field
 
+from langchain_core.embeddings import Embeddings
 from langchain_core.language_models import BaseChatModel
 
 from roboguard import config
 from roboguard.capabilities import CapabilityRegistry
 from roboguard.evidence.store import EvidenceStore
-from roboguard.llm import chat_model
+from roboguard.llm import chat_model, embedding_model
 from roboguard.mcp.app import serve_in_thread
 from roboguard.mcp.credentials import TokenIssuer
 from roboguard.policy import PolicyPack, PolicyRegistry
@@ -50,6 +52,7 @@ def build_runtime(
     model: BaseChatModel | None = None,
     model_name: str = config.LLM_MODEL,
     database_url: str = config.DATABASE_URL,
+    embedder: Embeddings | None = None,
 ) -> Runtime:
     if config.ENV == "deploy" and database_url.startswith("sqlite"):
         # A local file is erased whenever a hosted container restarts: refuse to lose history.
@@ -62,6 +65,7 @@ def build_runtime(
     store = EvidenceStore()
     engine = make_engine(database_url)
     init_db(engine)
+    repo = ReviewRepository(engine)
 
     stack = contextlib.ExitStack()
     secret = secrets.token_urlsafe(48)  # never leaves this process
@@ -73,6 +77,8 @@ def build_runtime(
         model=model or chat_model(),
         issuer=TokenIssuer(secret),
         mcp_url=mcp_url,
+        precedents=repo,  # past decisions live in the same database as reviews
+        embedder=embedder or embedding_model(),
     )
-    service = ReviewService(deps, ReviewRepository(engine), model_name)
+    service = ReviewService(deps, repo, model_name)
     return Runtime(service=service, pack=pack, store=store, model_name=model_name, _stack=stack)

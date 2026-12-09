@@ -16,6 +16,7 @@ from roboguard.contracts import (
     Finding,
     InvestigationTask,
     Obligation,
+    PrecedentMatch,
 )
 from roboguard.evidence.subjects import Subject
 from roboguard.specialists.runner import Rejection
@@ -95,4 +96,9 @@ class ReviewState(TypedDict, total=False):
     round: int
     trajectory: list[TrajectoryEvent]
     halted_reason: str | None
+    # precedent search, done just before decide
+    case_description: str
+    case_embedding: list[float] | None  # None when the embedding call failed
+    embedding_model: str
+    precedents: list[PrecedentMatch]
     decision: DecisionProposal | None

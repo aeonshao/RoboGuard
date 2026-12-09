@@ -1,12 +1,15 @@
 """Chat model factory. The only place a provider is chosen.
 
 Architecture placement: shared by every LLM component (specialists, Supervisor,
-Adjudicator). Switching Ollama <-> Gemini is a ROBOGUARD_LLM change, not a code change.
+Adjudicator) and by precedent search, which needs an embeddings model. Switching Ollama <->
+Gemini is a ROBOGUARD_LLM (and ROBOGUARD_EMBEDDINGS) change, not a code change.
 """
 
 from __future__ import annotations
 
 from langchain.chat_models import init_chat_model
+from langchain.embeddings import init_embeddings
+from langchain_core.embeddings import Embeddings
 from langchain_core.language_models import BaseChatModel
 from langchain_core.rate_limiters import InMemoryRateLimiter
 
@@ -67,3 +70,11 @@ def chat_model(
         if config.OLLAMA_REASONING is not None:
             kwargs["reasoning"] = config.OLLAMA_REASONING
     return init_chat_model(name, model_provider=provider, **kwargs)
+
+
+def embedding_model(spec: str = config.EMBEDDING_MODEL) -> Embeddings:
+    """Embeddings model for `spec` ("<provider>:<model>"), used to search past decisions."""
+    provider, sep, name = spec.partition(":")
+    if not sep or not name:
+        raise ValueError(f"embeddings spec must be '<provider>:<model>', got {spec!r}")
+    return init_embeddings(name, provider=provider)

@@ -4,7 +4,7 @@ Architecture placement: "Workflow and case state manager (deterministic)". It ow
 policy pin, obligations, scheduling, budgets and termination. LLM components propose;
 this module decides what is accepted.
 
-    intake ──► plan ──► dispatch ──► adjudicate ──► plan … ──► decide
+    intake ──► plan ──► dispatch ──► adjudicate ──► plan … ──► recall ──► decide
                   └──────────────(nothing to do)─────────────────┘
 
 intake      Intake specialist builds the manifest. Each rule becomes registered
@@ -16,6 +16,11 @@ plan        Supervisor proposes tasks; invalid ones are dropped; any outstanding
 dispatch    Tasks run in prerequisite order, concurrently within a level. Findings pass the
             Finding validator; rejected or missing pairs stay outstanding.
 adjudicate  Conflicts (computed-fact, disqualified-evidence, revised) go to the Adjudicator.
+recall      Precedent search. The case's facts and specialist results are described in a
+            few lines, embedded, and compared with past decisions. It runs after the
+            investigation, so the description includes what the specialists found, and
+            before decide, so the Policy Engine receives the matches. A failed search
+            leaves the case with no precedents; the review goes on.
 decide      The Policy Engine maps current findings to a DecisionProposal. Work left
             unresolved when the round or attempt budget runs out makes the case INCOMPLETE.
 """
@@ -28,6 +33,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import date
 
+from langchain_core.embeddings import Embeddings
 from langchain_core.language_models import BaseChatModel
 from langgraph.graph import END, START, StateGraph
 
@@ -47,6 +53,7 @@ from roboguard.mcp.credentials import TokenIssuer
 from roboguard.mcp.permissions import ROLE_TOOLS
 from roboguard.policy import PolicyPack
 from roboguard.policy_engine import decide as engine_decide
+from roboguard.precedents import PrecedentStore, describe_case
 from roboguard.specialists.catalog import SpecialistSpec
 from roboguard.specialists.runner import Budget, SpecialistRun, run_specialist
 from roboguard.workflow import supervisor
@@ -84,6 +91,12 @@ class ReviewDeps:
     max_attempts: int = config.MAX_ATTEMPTS
     concurrency: int = config.MAX_CONCURRENCY
     budget: Budget = field(default_factory=Budget)
+    # Precedent search runs only when both a store and an embeddings model are given.
+    precedents: PrecedentStore | None = None
+    embedder: Embeddings | None = None
+    embedding_model: str = config.EMBEDDING_MODEL
+    precedent_top_k: int = config.PRECEDENT_TOP_K
+    precedent_min_similarity: float = config.PRECEDENT_MIN_SIMILARITY
 
 
 def pin_case(
@@ -690,6 +703,51 @@ class ReviewManager:
             return "plan"
         return "decide"
 
+    # ======================================================================== recall
+
+    async def recall(self, state: ReviewState) -> dict:
+        ctx = state["context"]
+        content = self.d.store.content(self._key(state))
+        description = describe_case(content, self._current(state).values())
+        result: dict = {
+            "case_description": description,
+            "case_embedding": None,
+            "embedding_model": self.d.embedding_model,
+            "precedents": [],
+        }
+        if self.d.precedents is None or self.d.embedder is None:
+            result["trajectory"] = self._event(state, MANAGER, "precedent search off")
+            return result
+        try:
+            vector = await self.d.embedder.aembed_query(description)
+            matches = self.d.precedents.search_precedents(
+                vector,
+                policy_id=ctx.policy_id,
+                policy_version=ctx.policy_version,
+                embedding_model=self.d.embedding_model,
+                top_k=self.d.precedent_top_k,
+                min_similarity=self.d.precedent_min_similarity,
+            )
+        except Exception as e:  # a failed search must not stop the review: decide without
+            result["trajectory"] = self._event(
+                state, MANAGER, "precedent search failed", f"{type(e).__name__}: {e}"[:300]
+            )
+            return result
+        result["case_embedding"] = vector
+        result["precedents"] = matches
+        found = "; ".join(
+            f"{m.case_id} ({m.source.value.lower()}, {m.similarity:.2f}, "
+            f"tier {m.highest_tier or 'none'})"
+            for m in matches
+        )
+        result["trajectory"] = self._event(
+            state,
+            MANAGER,
+            f"found {len(matches)} similar past decisions",
+            found or f"none at or above similarity {self.d.precedent_min_similarity}",
+        )
+        return result
+
     # ======================================================================== decide
 
     def decide(self, state: ReviewState) -> dict:
@@ -707,6 +765,7 @@ class ReviewManager:
             state["obligations"],
             list(current.values()),
             halted_reason=halted,
+            precedents=state.get("precedents", []),
         )
         trajectory = self._event(
             state,
@@ -725,12 +784,15 @@ def build_graph(deps: ReviewDeps):
     g.add_node("plan", m.plan)
     g.add_node("dispatch", m.dispatch)
     g.add_node("adjudicate", m.adjudicate)
+    g.add_node("recall", m.recall)
     g.add_node("decide", m.decide)
     g.add_edge(START, "intake")
     g.add_edge("intake", "plan")
-    g.add_conditional_edges("plan", m.after_plan, ["dispatch", "decide"])
+    # every path to decide goes through recall, so no case is decided without a search
+    g.add_conditional_edges("plan", m.after_plan, {"dispatch": "dispatch", "decide": "recall"})
     g.add_edge("dispatch", "adjudicate")
-    g.add_conditional_edges("adjudicate", m.after_adjudicate, ["plan", "decide"])
+    g.add_conditional_edges("adjudicate", m.after_adjudicate, {"plan": "plan", "decide": "recall"})
+    g.add_edge("recall", "decide")
     g.add_edge("decide", END)
     return g.compile()
 

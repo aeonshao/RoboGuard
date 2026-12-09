@@ -201,14 +201,24 @@ def result_view(rt: Runtime, review_id: str) -> None:
         return
 
     _headline(detail)
-    tabs = st.tabs(["Rules", "Findings and evidence", "Trajectory", "Provenance and audit"])
+    tabs = st.tabs(
+        [
+            "Rules",
+            "Findings and evidence",
+            "Past decisions used",
+            "Trajectory",
+            "Provenance and audit",
+        ]
+    )
     with tabs[0]:
         _rules(rt, detail)
     with tabs[1]:
         _findings(rt, detail)
     with tabs[2]:
-        st.dataframe(detail.trajectory, hide_index=True)
+        _precedents(detail)
     with tabs[3]:
+        st.dataframe(detail.trajectory, hide_index=True)
+    with tabs[4]:
         _provenance(rt, detail)
 
 
@@ -292,6 +302,39 @@ def _findings(rt: Runtime, detail: ReviewDetail) -> None:
                     st.caption("Evidence requested: " + "; ".join(f["requested_evidence"]))
             if not by_rule.get(rid):
                 st.text("No finding recorded for this rule.")
+
+
+def _precedents(detail: ReviewDetail) -> None:
+    used = (detail.decision or {}).get("precedents_used", [])
+    st.caption(
+        f"Past decisions whose case description is most similar to this one (cosine "
+        f"similarity of embeddings, at least {config.PRECEDENT_MIN_SIMILARITY}, top "
+        f"{config.PRECEDENT_TOP_K}). Reviewer decisions are listed first. A reviewer decision "
+        f"that differs from this proposal sends the case to a reviewer; precedents never "
+        f"change the verdict."
+    )
+    if not used:
+        st.text("No similar past decision was found for this case.")
+        return
+    st.dataframe(
+        [
+            {
+                "case": p["case_id"],
+                "decided by": p["source"].lower(),
+                "similarity": p["similarity"],
+                "assessment": p["assessment"],
+                "tier": p["highest_tier"] or "none",
+                "rules": ", ".join(p["rule_ids"]),
+                "reason": p["reason"],
+            }
+            for p in used
+        ],
+        hide_index=True,
+    )
+    for p in used:
+        with st.expander(f"Why {p['case_id']} was retrieved ({p['similarity']:.2f})"):
+            st.caption("Description of the past case, the text that was compared")
+            st.text(p["description"])
 
 
 def _provenance(rt: Runtime, detail: ReviewDetail) -> None:
