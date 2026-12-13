@@ -81,7 +81,11 @@ def queue_status(review: ReviewSummary | None) -> str:
 
 
 def latest_reviews(reviews: Iterable[ReviewSummary]) -> dict[CaseKey, ReviewSummary]:
-    """The most recent review of each (case, revision). After a rejection, that is the re-run."""
+    """The most recent review of each (case, revision). After a rejection, that is the re-run.
+
+    The database query already returns one review per case; this also settles the rare tie
+    where two reviews of a case share a start time, so each case appears exactly once.
+    """
     latest: dict[CaseKey, ReviewSummary] = {}
     for r in reviews:
         key = (r.case_id, r.revision)

@@ -233,6 +233,9 @@ def _queue_run(rt: Runtime, key: tuple[str, int], note: str) -> None:
     if busy:
         st.info("Another review is running. Reviews run one at a time.")
     if st.button("Run review", type="primary", disabled=busy, key=f"queue-run-{key}"):
+        # _run records the new review's ID; clear any older one so that if this run never
+        # starts (another review took the lock), no unrelated review is shown here.
+        st.session_state.pop("review_id", None)
         _run(rt, key)
         if review_id := st.session_state.get("review_id"):
             st.divider()
