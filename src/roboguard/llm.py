@@ -1,13 +1,15 @@
 """Chat model factory. The only place a provider is chosen.
 
-Shared by every LLM component (specialists, Supervisor, Adjudicator). The provider is a
-ROBOGUARD_LLM setting, not code. One model instance is shared per process so its rate
-limiter covers every call.
+Shared by every LLM component (specialists, Supervisor, Adjudicator) and by precedent
+search, which needs an embeddings model. The provider is a ROBOGUARD_LLM setting, not code.
+One chat model instance is shared per process so its rate limiter covers every call.
 """
 
 from __future__ import annotations
 
 from langchain.chat_models import init_chat_model
+from langchain.embeddings import init_embeddings
+from langchain_core.embeddings import Embeddings
 from langchain_core.language_models import BaseChatModel
 from langchain_core.rate_limiters import InMemoryRateLimiter
 
@@ -67,3 +69,11 @@ def chat_model(
         temperature=0,
         rate_limiter=rate_limiter(requests_per_minute),
     )
+
+
+def embedding_model(spec: str = config.EMBEDDING_MODEL) -> Embeddings:
+    """Embeddings model for `spec` ("<provider>:<model>"), used to search past decisions."""
+    provider, sep, name = spec.partition(":")
+    if not sep or not name:
+        raise ValueError(f"embeddings spec must be '<provider>:<model>', got {spec!r}")
+    return init_embeddings(name, provider=provider)

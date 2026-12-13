@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 import streamlit as st
 from conftest import MCP_SECRET
-from fakes import FakeReviewModel
+from fakes import FakeReviewModel, WordCountEmbeddings
 from streamlit.testing.v1 import AppTest
 
 from roboguard import service as service_module
@@ -228,6 +228,7 @@ def ui(tmp_path, monkeypatch):
             model=FakeReviewModel(),
             model_name="fake",
             database_url=f"sqlite:///{tmp_path / 'ui.db'}",
+            embedder=WordCountEmbeddings(),  # offline: tests never call the embeddings API
         )
         built.append(rt)
         return rt

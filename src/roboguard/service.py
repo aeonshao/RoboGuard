@@ -1,7 +1,8 @@
 """Application layer: the Action Service, the review service and the process runtime.
 
 Action Service: the only writer of decisions. It recomputes each decision from its own
-findings and refuses mismatches; actions are recorded as proposed, never executed.
+findings and refuses mismatches, saves the decision as a precedent for later similar cases,
+and records actions as proposed, never executed.
 Review service: accepts uploads (rejecting non-submissions as unsupported), runs and
 persists reviews, serves history. Runtime: builds everything once per process.
 """
@@ -19,18 +20,20 @@ from dataclasses import dataclass, field
 from datetime import date
 from typing import Any
 
+from langchain_core.embeddings import Embeddings
 from langchain_core.language_models import BaseChatModel
 
 from roboguard import config
 from roboguard.contracts import DecisionProposal
 from roboguard.database import ReviewDetail, ReviewRepository, ReviewSummary, init_db, make_engine
 from roboguard.evidence import CaseKey, EvidenceStore, case_from_row
-from roboguard.llm import chat_model
+from roboguard.llm import chat_model, embedding_model
 from roboguard.manager import ReviewDeps, pin_case, review_case
 from roboguard.mcp_auth import TokenIssuer
 from roboguard.mcp_server import serve_in_thread
 from roboguard.policy import PolicyPack, load_policy
 from roboguard.policy_engine import decide
+from roboguard.precedents import system_record
 from roboguard.specialists import check_coverage
 from roboguard.state import ReviewState, TrajectoryEvent, current_findings
 
@@ -56,6 +59,7 @@ class ActionService:
             state["obligations"],
             current_findings(state),
             halted_reason=state.get("halted_reason"),
+            precedents=state.get("precedents", []),
             decision_id=proposed.decision_id,
             now=proposed.created_at,
         )
@@ -89,7 +93,15 @@ class ActionService:
         ]
         if proposed.requires_human_review:
             events.append(("REVIEW_TASK_OPENED", {"reasons": list(proposed.review_reasons)}))
-        self.repo.record_decision(review_id, proposed, digest, actor=ACTOR, events=events)
+        precedent = system_record(
+            review_id,
+            proposed,
+            state.get("case_description", ""),
+            state.get("case_embedding"),
+        )
+        self.repo.record_decision(
+            review_id, proposed, digest, actor=ACTOR, events=events, precedent=precedent
+        )
         return proposed
 
 
@@ -216,6 +228,7 @@ def build_runtime(
     model: BaseChatModel | None = None,
     model_name: str = config.LLM_MODEL,
     database_url: str = config.DATABASE_URL,
+    embedder: Embeddings | None = None,
 ) -> Runtime:
     if config.ENV == "deploy" and database_url.startswith("sqlite"):
         # A local file is erased whenever a hosted container restarts: refuse to lose history.
@@ -227,6 +240,7 @@ def build_runtime(
     store = EvidenceStore()
     engine = make_engine(database_url)
     init_db(engine)
+    repo = ReviewRepository(engine)
 
     stack = contextlib.ExitStack()
     secret = secrets.token_urlsafe(48)  # never leaves this process
@@ -237,6 +251,8 @@ def build_runtime(
         model=model or chat_model(),
         issuer=TokenIssuer(secret),
         mcp_url=mcp_url,
+        precedents=repo,  # past decisions live in the same database as reviews
+        embedder=embedder or embedding_model(),
     )
-    service = ReviewService(deps, ReviewRepository(engine), model_name)
+    service = ReviewService(deps, repo, model_name)
     return Runtime(service=service, pack=pack, store=store, model_name=model_name, _stack=stack)

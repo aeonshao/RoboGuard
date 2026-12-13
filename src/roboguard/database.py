@@ -2,7 +2,8 @@
 
 SQLite locally; on Postgres (Supabase) all tables live in their own "roboguard" schema.
 The repository is the only code that reads or writes these tables; agents have no
-database access.
+database access. Writes come from the review service and the Action Service (decisions,
+review tasks, audit events, precedents); reads serve the UI and precedent search.
 """
 
 from __future__ import annotations
@@ -30,7 +31,8 @@ from sqlalchemy import (
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
-from roboguard.contracts import CaseContext, DecisionProposal
+from roboguard.contracts import CaseContext, DecisionProposal, PrecedentMatch, PrecedentSource
+from roboguard.precedents import PrecedentRecord, rank_precedents
 from roboguard.state import ReviewState
 
 # ========================================================================================= schema
@@ -128,6 +130,31 @@ class ReviewTaskRow(Base):
     decision_digest: Mapped[str] = mapped_column(String(64))
     status: Mapped[str] = mapped_column(String(16))  # OPEN (approval workflow: FP4)
     reasons: Mapped[list] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class PrecedentRow(Base):
+    """A past decision kept for retrieval: one row per system decision and per reviewer
+    decision. Rows are inserted, never updated, so a reviewer's correction sits next to the
+    system decision it replaced."""
+
+    __tablename__ = "precedents"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    review_id: Mapped[str] = mapped_column(ForeignKey("reviews.id"), index=True)
+    case_id: Mapped[str] = mapped_column(String(64))
+    policy_id: Mapped[str] = mapped_column(String(128))
+    policy_version: Mapped[str] = mapped_column(String(32))
+    source: Mapped[str] = mapped_column(String(16))  # SYSTEM | REVIEWER
+    assessment: Mapped[str] = mapped_column(String(32))
+    highest_tier: Mapped[str | None] = mapped_column(String(16))
+    rule_ids: Mapped[list] = mapped_column(JSON)  # rules that failed
+    reason: Mapped[str] = mapped_column(Text)
+    description: Mapped[str] = mapped_column(Text)
+    # Vectors are only compared with vectors from the same model, so the model is stored too.
+    embedding: Mapped[list | None] = mapped_column(JSON)
+    embedding_model: Mapped[str] = mapped_column(String(128))
+    actor: Mapped[str] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
@@ -324,9 +351,11 @@ class ReviewRepository:
         *,
         actor: str,
         events: list[tuple[str, dict]],
+        precedent: PrecedentRecord | None = None,
     ) -> None:
         """Atomically: complete the review with its decision, open a human review task if
-        the decision requires one, and append the given audit events."""
+        the decision requires one, save the decision as a precedent, and append the given
+        audit events."""
         with Session(self.engine) as s, s.begin():
             row = s.get(ReviewRow, review_id)
             row.status, row.finished_at = COMPLETED, _now()
@@ -346,6 +375,8 @@ class ReviewRepository:
                         created_at=_now(),
                     )
                 )
+            if precedent is not None:
+                s.add(self._precedent_row(precedent))
             s.add_all(self._event(review_id, kind, actor, payload) for kind, payload in events)
 
     def append_event(self, review_id: str | None, kind: str, actor: str, payload: dict) -> None:
@@ -357,6 +388,120 @@ class ReviewRepository:
         return AuditEventRow(
             review_id=review_id, kind=kind, actor=actor, payload=payload, created_at=_now()
         )
+
+    # ======================================================================== precedents
+
+    @staticmethod
+    def _precedent_row(record: PrecedentRecord) -> PrecedentRow:
+        return PrecedentRow(
+            review_id=record.review_id,
+            case_id=record.case_id,
+            policy_id=record.policy_id,
+            policy_version=record.policy_version,
+            source=record.source.value,
+            assessment=record.assessment,
+            highest_tier=record.highest_tier,
+            rule_ids=list(record.rule_ids),
+            reason=record.reason,
+            description=record.description,
+            embedding=record.embedding,
+            embedding_model=record.embedding_model,
+            actor=record.actor,
+            created_at=_now(),
+        )
+
+    @staticmethod
+    def _precedent_record(row: PrecedentRow) -> PrecedentRecord:
+        return PrecedentRecord(
+            review_id=row.review_id,
+            case_id=row.case_id,
+            policy_id=row.policy_id,
+            policy_version=row.policy_version,
+            source=PrecedentSource(row.source),
+            assessment=row.assessment,
+            highest_tier=row.highest_tier,
+            rule_ids=tuple(row.rule_ids),
+            reason=row.reason,
+            description=row.description,
+            embedding=row.embedding,
+            embedding_model=row.embedding_model,
+            actor=row.actor,
+        )
+
+    def save_precedent(self, record: PrecedentRecord) -> None:
+        with Session(self.engine) as s, s.begin():
+            s.add(self._precedent_row(record))
+
+    def search_precedents(
+        self,
+        vector: list[float],
+        *,
+        policy_id: str,
+        policy_version: str,
+        embedding_model: str,
+        top_k: int,
+        min_similarity: float,
+    ) -> list[PrecedentMatch]:
+        """Past decisions under the same policy whose description is most similar to
+        `vector`. Only vectors from the same embedding model are compared."""
+        query = (
+            select(PrecedentRow)
+            .where(
+                PrecedentRow.policy_id == policy_id,
+                PrecedentRow.policy_version == policy_version,
+                PrecedentRow.embedding_model == embedding_model,
+            )
+            .order_by(PrecedentRow.id)
+        )
+        with Session(self.engine) as s:
+            candidates = [(row.id, self._precedent_record(row)) for row in s.scalars(query)]
+        return rank_precedents(vector, candidates, top_k=top_k, min_similarity=min_similarity)
+
+    def record_reviewer_decision(
+        self,
+        review_id: str,
+        *,
+        assessment: str,
+        highest_tier: str | None,
+        rule_ids: list[str],
+        reason: str,
+        reviewer: str,
+    ) -> PrecedentRecord:
+        """Save a reviewer's final outcome for a review as a reviewer precedent.
+
+        This is the one call the approval workflow makes. Call it when a reviewer approves
+        (the system's outcome, with their reason) or rejects and picks another outcome.
+        The case description and embedding are copied from the review's system precedent,
+        so the reviewer's decision is found by the same similarity search.
+        """
+        with Session(self.engine) as s, s.begin():
+            system_row = s.scalars(
+                select(PrecedentRow)
+                .where(
+                    PrecedentRow.review_id == review_id,
+                    PrecedentRow.source == PrecedentSource.SYSTEM.value,
+                )
+                .order_by(PrecedentRow.id.desc())
+            ).first()
+            if system_row is None:
+                raise LookupError(f"review {review_id!r} has no recorded decision to review")
+            record = PrecedentRecord(
+                review_id=review_id,
+                case_id=system_row.case_id,
+                policy_id=system_row.policy_id,
+                policy_version=system_row.policy_version,
+                source=PrecedentSource.REVIEWER,
+                assessment=assessment,
+                highest_tier=highest_tier,
+                rule_ids=tuple(sorted(rule_ids)),
+                reason=reason,
+                description=system_row.description,
+                embedding=system_row.embedding,
+                embedding_model=system_row.embedding_model,
+                actor=reviewer,
+            )
+            s.add(self._precedent_row(record))
+        return record
 
     # ======================================================================== reads
 

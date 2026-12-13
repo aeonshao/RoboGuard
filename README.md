@@ -15,8 +15,9 @@ open to everyone and opens instantly)
 An Intake specialist maps the submission to the policy's rules. A Supervisor plans
 investigations, and six evidence specialists gather evidence through permission-scoped
 MCP tools. A deterministic validator checks every finding, an Adjudicator resolves
-conflicts, and a deterministic Policy Engine produces the decision. Proposed actions are
-recorded, never executed. Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+conflicts, and a deterministic Policy Engine produces the decision. Similar past decisions
+are retrieved as precedents and shown to the reviewer. Proposed actions are recorded,
+never executed. Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Repository
 
@@ -47,7 +48,7 @@ Deployment: [docs/DEPLOY.md](docs/DEPLOY.md).
 | Component | Technology |
 |---|---|
 | Orchestration | LangGraph, LangChain agents |
-| Models | Gemini |
+| Models | Gemini (chat and embeddings) |
 | Tools | FastMCP servers with per-task signed credentials |
 | Contracts | Pydantic v2 |
 | Storage | SQLAlchemy 2.0; Supabase Postgres (deployed), SQLite (local) |
@@ -55,8 +56,8 @@ Deployment: [docs/DEPLOY.md](docs/DEPLOY.md).
 | Deployment | Docker on Render |
 | Tooling | uv, pytest, Ruff |
 
-Planned (FP4): reviewer approval workflow, live web search, precedent retrieval, full
-evaluation on the golden set.
+Planned (FP4): reviewer approval workflow, live web search, full evaluation on the golden
+set.
 
 ## Team
 

@@ -95,3 +95,14 @@ LLM_MODEL = os.environ.get("ROBOGUARD_LLM", "google_genai:gemini-3.5-flash-lite"
 LLM_REQUESTS_PER_MINUTE = float(os.environ.get("ROBOGUARD_LLM_RPM", "14"))
 # Specialist tasks run concurrently within a round, up to this many at once.
 MAX_CONCURRENCY = int(os.environ.get("ROBOGUARD_MAX_CONCURRENCY", "2"))
+
+# ============================================================================ precedents
+
+# Embeddings model for precedent search, "<provider>:<model>" as accepted by LangChain's
+# init_embeddings. Uses the same Gemini key as the chat model.
+EMBEDDING_MODEL = os.environ.get("ROBOGUARD_EMBEDDING_MODEL", "google_genai:gemini-embedding-001")
+# How many past decisions to retrieve per case, and the lowest cosine similarity that
+# counts as "similar facts". Descriptions share one template, so unrelated cases still
+# score fairly high; check the cutoff against real scores when the embedding model changes.
+PRECEDENT_TOP_K = 3
+PRECEDENT_MIN_SIMILARITY = 0.85
