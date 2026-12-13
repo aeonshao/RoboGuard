@@ -44,6 +44,25 @@ ROBOGUARD_LIVE_TESTS=1 uv run pytest tests/test_live.py   # live Gemini/Tavily c
 ```
 
 Reviews use Gemini (`GOOGLE_API_KEY`); tests use a fake model and need no key.
+
+## Evaluation
+
+The harness in `src/roboguard/harness/` runs RoboGuard and a single-LLM baseline (same model,
+full policy and case, no tools, agents or past decisions) three times on every golden case,
+saves one row per run to `eval_results/runs.csv`, and scores the runs against the golden
+`final` labels. Runs stay out of the app's database: every RoboGuard run starts from the same
+in-memory set of past decisions. Only the scoring script reads labels.
+
+```bash
+uv run python -m roboguard.harness.run --system baseline  --runs 3
+uv run python -m roboguard.harness.run --system roboguard --runs 3
+uv run python -m roboguard.harness.run --system roboguard --rerun-outages   # after a rate limit
+uv run python -m roboguard.harness.score eval_results/runs.csv --out eval_results/scores.md
+```
+
+A stopped run script resumes where it left off. Add `--cases case-002` for a quick smoke test.
+`score` writes Table 1 (overall results), Table 2 (precision and recall per tier) and every
+run that did not match its label.
 Deployment: [docs/DEPLOY.md](docs/DEPLOY.md).
 
 ## Stack
