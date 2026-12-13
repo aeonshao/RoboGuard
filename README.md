@@ -22,7 +22,7 @@ recorded, never executed. Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 | Path | Contents |
 |---|---|
-| `src/roboguard/` | Application code (one subpackage per architecture component) |
+| `src/roboguard/` | Application code (one module per architecture component) |
 | `policies/` | Versioned policy packs and the authoring guide |
 | `data/` | Versioned datasets (cases, evidence, evaluation labels) |
 | `tests/` | Test suite |
@@ -35,11 +35,11 @@ Requires Python 3.12+, [uv](https://docs.astral.sh/uv/) and a `.env` file (see `
 
 ```bash
 uv sync
-uv run streamlit run src/roboguard/app/main.py   # reviewer UI
+uv run streamlit run src/roboguard/app.py   # reviewer UI
 uv run pytest                                    # tests
 ```
 
-Local development uses Ollama (`qwen3.5:9b`) by default; set `ROBOGUARD_LLM` to use Gemini.
+Reviews use Gemini (`GOOGLE_API_KEY`); tests use a fake model and need no key.
 Deployment: [docs/DEPLOY.md](docs/DEPLOY.md).
 
 ## Stack
@@ -47,7 +47,7 @@ Deployment: [docs/DEPLOY.md](docs/DEPLOY.md).
 | Component | Technology |
 |---|---|
 | Orchestration | LangGraph, LangChain agents |
-| Models | Gemini (deployed), Ollama (local development) |
+| Models | Gemini |
 | Tools | FastMCP servers with per-task signed credentials |
 | Contracts | Pydantic v2 |
 | Storage | SQLAlchemy 2.0; Supabase Postgres (deployed), SQLite (local) |

@@ -26,7 +26,7 @@ if ENV == "deploy" and os.environ.get("ROBOGUARD_ALLOW_TRACING") != "true":
     os.environ["LANGSMITH_TRACING"] = "false"
     os.environ["LANGCHAIN_TRACING_V2"] = "false"
 
-# ============================================================================ policy
+# ========================================================================================= policy
 
 POLICY_ID = os.environ.get("ROBOGUARD_POLICY_ID", "indoor-amr-deployment-readiness")
 POLICY_VERSION = os.environ.get("ROBOGUARD_POLICY_VERSION", "1.1.0")
@@ -36,7 +36,7 @@ ALLOW_DRAFT_POLICY = (
     == "true"
 )
 
-# ============================================================================ data
+# =========================================================================================== data
 
 POLICY_DIR = Path(os.environ.get("ROBOGUARD_POLICY_DIR", REPO_ROOT / "policies"))
 DATA_DIR = Path(os.environ.get("ROBOGUARD_DATA_DIR", REPO_ROOT / "data"))
@@ -47,7 +47,7 @@ def dataset_dir(version: str = DATASET_VERSION) -> Path:
     return DATA_DIR / version
 
 
-# ============================================================================ MCP
+# ============================================================================================ MCP
 
 MCP_HOST = os.environ.get("ROBOGUARD_MCP_HOST", "127.0.0.1")
 MCP_PORT = int(os.environ.get("ROBOGUARD_MCP_PORT", "8765"))
@@ -62,13 +62,13 @@ def mcp_secret() -> str:
     return secret
 
 
-# ============================================================================ access
+# ========================================================================================= access
 
 # When set, running reviews and uploading submissions require this code (history stays
 # open). Protects a public deployment's model quota. Secret: set it on the platform only.
 ACCESS_CODE = os.environ.get("ROBOGUARD_ACCESS_CODE") or None
 
-# ============================================================================ storage
+# ======================================================================================== storage
 
 # SQLAlchemy URL. Plain postgres:// URLs (e.g. Supabase) are accepted. Deployments must
 # set this: the default SQLite file is lost wherever the filesystem is ephemeral.
@@ -79,34 +79,19 @@ DATABASE_URL = os.environ.get(
 # date each review starts.
 REFERENCE_DATE = os.environ.get("ROBOGUARD_REFERENCE_DATE") or None
 
-# ============================================================================ workflow
+# ======================================================================================= workflow
 
 # Planning rounds after Intake (initial investigation + follow-ups).
 MAX_ROUNDS = int(os.environ.get("ROBOGUARD_MAX_ROUNDS", "3"))
 # Dispatches per (rule, subject) pair or open rule before it is left unresolved.
 MAX_ATTEMPTS = int(os.environ.get("ROBOGUARD_MAX_ATTEMPTS", "3"))
 
-# ============================================================================ LLM
+# ============================================================================================ LLM
 
 # "<provider>:<model>" as accepted by LangChain's init_chat_model.
-# Dev default is local Ollama; deploy sets e.g. "google_genai:<gemini model>".
-LLM_MODEL = os.environ.get("ROBOGUARD_LLM", "ollama:qwen3.5:9b")
+LLM_MODEL = os.environ.get("ROBOGUARD_LLM", "google_genai:gemini-3.5-flash-lite")
 # Client-side request cap shared by every model call in the process; 0 = unlimited.
-# Gemini's free tier allows 15 requests/minute, so remote providers default just below it.
-LLM_REQUESTS_PER_MINUTE = float(
-    os.environ.get("ROBOGUARD_LLM_RPM", "0" if LLM_MODEL.startswith("ollama:") else "14")
-)
-# Ollama's default context window silently truncates long prompts; set it explicitly.
-OLLAMA_NUM_CTX = int(os.environ.get("ROBOGUARD_OLLAMA_NUM_CTX", "16384"))
-# Hard cap on tokens generated per model call, so a runaway answer fails fast.
-OLLAMA_NUM_PREDICT = int(os.environ.get("ROBOGUARD_OLLAMA_NUM_PREDICT", "4096"))
-# Ollama thinking mode: "true", "false", or "default" for the model's own default. Off by
-# default: with thinking on, small models can exhaust the context before answering.
-OLLAMA_REASONING = {"true": True, "false": False}.get(
-    os.environ.get("ROBOGUARD_OLLAMA_REASONING", "false").lower()
-)
-
-# Concurrent specialist tasks. One local GPU serves one model call at a time.
-MAX_CONCURRENCY = int(
-    os.environ.get("ROBOGUARD_MAX_CONCURRENCY", "1" if LLM_MODEL.startswith("ollama:") else "4")
-)
+# Gemini's free tier allows 15 requests/minute.
+LLM_REQUESTS_PER_MINUTE = float(os.environ.get("ROBOGUARD_LLM_RPM", "14"))
+# Specialist tasks run concurrently within a round, up to this many at once.
+MAX_CONCURRENCY = int(os.environ.get("ROBOGUARD_MAX_CONCURRENCY", "2"))

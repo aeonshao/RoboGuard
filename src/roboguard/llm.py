@@ -1,7 +1,8 @@
 """Chat model factory. The only place a provider is chosen.
 
-Architecture placement: shared by every LLM component (specialists, Supervisor,
-Adjudicator). Switching Ollama <-> Gemini is a ROBOGUARD_LLM change, not a code change.
+Shared by every LLM component (specialists, Supervisor, Adjudicator). The provider is a
+ROBOGUARD_LLM setting, not code. One model instance is shared per process so its rate
+limiter covers every call.
 """
 
 from __future__ import annotations
@@ -60,10 +61,9 @@ def chat_model(
     provider, sep, name = spec.partition(":")
     if not sep or not name:
         raise ValueError(f"model spec must be '<provider>:<model>', got {spec!r}")
-    kwargs: dict = {"temperature": 0, "rate_limiter": rate_limiter(requests_per_minute)}
-    if provider == "ollama":
-        kwargs["num_ctx"] = config.OLLAMA_NUM_CTX
-        kwargs["num_predict"] = config.OLLAMA_NUM_PREDICT
-        if config.OLLAMA_REASONING is not None:
-            kwargs["reasoning"] = config.OLLAMA_REASONING
-    return init_chat_model(name, model_provider=provider, **kwargs)
+    return init_chat_model(
+        name,
+        model_provider=provider,
+        temperature=0,
+        rate_limiter=rate_limiter(requests_per_minute),
+    )

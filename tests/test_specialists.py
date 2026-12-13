@@ -1,4 +1,4 @@
-"""Specialist framework tests: subjects, capability registry, prompts, output schemas and
+"""Specialist framework tests: subjects, capability lookup, prompts, output schemas and
 the runner end to end with a scripted model against the real MCP server.
 
 Rule IDs are read from the pack, never hardcoded, so these tests survive policy changes.
@@ -14,23 +14,29 @@ from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from pydantic import Field, ValidationError
 
-from roboguard.capabilities import CapabilityError, CapabilityRegistry
 from roboguard.contracts import CaseContext, InvestigationTask, Obligation
-from roboguard.evidence.subjects import enumerate_subjects
-from roboguard.mcp.credentials import TokenIssuer
-from roboguard.policy import PolicyRegistry
-from roboguard.specialists.catalog import INTAKE, INTEGRITY, SPECIALISTS, SpecialistSpec
-from roboguard.specialists.middleware import NUDGE_NAME
-from roboguard.specialists.prompts import system_prompt, task_message
-from roboguard.specialists.runner import accept_evaluations, assigned_rules, run_specialist
-from roboguard.specialists.schemas import ManifestOutput, SpecialistOutput, task_schema
+from roboguard.evidence import enumerate_subjects
+from roboguard.mcp_auth import TokenIssuer
+from roboguard.policy import load_policy
+from roboguard.runner import NUDGE_NAME, accept_evaluations, assigned_rules, run_specialist
+from roboguard.schemas import ManifestOutput, SpecialistOutput, task_schema
+from roboguard.specialists import (
+    INTAKE,
+    INTEGRITY,
+    CapabilityError,
+    SpecialistSpec,
+    check_coverage,
+    specialist_for,
+    system_prompt,
+    task_message,
+)
 
 CASE = "case-001"
 
 
 @pytest.fixture(scope="module")
 def pack():
-    return PolicyRegistry().load("indoor-amr-deployment-readiness", "1.1.0", allow_draft=True)
+    return load_policy("indoor-amr-deployment-readiness", "1.1.0", allow_draft=True)
 
 
 @pytest.fixture(scope="module")
@@ -83,28 +89,14 @@ def test_subject_catalog_is_structural_and_unique(case):
 # ============================================================================ capability registry
 
 
-def test_registry_covers_every_capability_of_the_real_pack(pack):
-    CapabilityRegistry().validate(pack)
+def test_every_capability_of_the_real_pack_has_a_specialist(pack):
+    check_coverage(pack)
+    assert all(specialist_for(c).capabilities >= {c} for c in pack.capabilities)
 
 
-def test_registry_fails_closed_on_missing_capability(pack):
-    partial = [s for s in SPECIALISTS if s is not INTEGRITY]
+def test_missing_capability_fails_closed(fixture_pack):
     with pytest.raises(CapabilityError, match="no specialist implements"):
-        CapabilityRegistry(partial).validate(pack)
-
-
-def test_registry_fails_closed_on_unsupported_major(pack):
-    old = [
-        SpecialistSpec(**{**s.__dict__, "supported_policies": {pack.policy_id: frozenset({0})}})
-        for s in SPECIALISTS
-    ]
-    with pytest.raises(CapabilityError, match="do not support"):
-        CapabilityRegistry(old).validate(pack)
-
-
-def test_registry_rejects_duplicate_capability():
-    with pytest.raises(CapabilityError, match="registered twice"):
-        CapabilityRegistry([INTAKE, SpecialistSpec(**{**INTAKE.__dict__, "name": "intake2"})])
+        check_coverage(fixture_pack)  # the synthetic pack uses made-up capability keys
 
 
 # ============================================================================ prompts
@@ -347,9 +339,8 @@ async def test_model_failure_is_returned_as_error(pack, context, catalog, base_u
 
 
 def test_rate_limiter_spaces_requests():
-    from roboguard.llm import chat_model, rate_limiter
+    from roboguard.llm import rate_limiter
 
     assert rate_limiter(0) is None
     limiter = rate_limiter(14)
     assert abs(limiter.requests_per_second - 14 / 60) < 1e-9 and limiter.max_bucket_size == 1
-    assert chat_model("ollama:qwen3.5:9b", requests_per_minute=30).rate_limiter is not None

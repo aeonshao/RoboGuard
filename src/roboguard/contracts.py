@@ -69,7 +69,7 @@ class _Frozen(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
 
-# ============================================================================ policy
+# ========================================================================================= policy
 # Built by the Policy registry from a policy pack. Read-only for everyone else.
 
 
@@ -113,7 +113,7 @@ class Rule(_Frozen):
     subject_na_permitted: bool
 
 
-# ============================================================================ case
+# =========================================================================================== case
 
 
 class CaseContext(_Frozen):
@@ -229,7 +229,7 @@ class Finding(_Frozen):
         return self
 
 
-# ============================================================================ workflow
+# ======================================================================================= workflow
 
 
 class Obligation(_Frozen):

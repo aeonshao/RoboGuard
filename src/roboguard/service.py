@@ -1,28 +1,99 @@
-"""Review service: the application boundary the reviewer UI calls.
+"""Application layer: the Action Service, the review service and the process runtime.
 
-Architecture placement: "Submission API and evidence gateway" (accepting uploads) plus run
-lifecycle around the Workflow manager and Action Service. It pins a case, runs the review,
-persists the run record, has the Action Service verify and record the decision, and
-serves past reviews. Agent failures never raise here: they surface as INCOMPLETE or
-UNRESOLVED decisions. Only infrastructure failures mark a review FAILED.
+Action Service: the only writer of decisions. It recomputes each decision from its own
+findings and refuses mismatches; actions are recorded as proposed, never executed.
+Review service: accepts uploads (rejecting non-submissions as unsupported), runs and
+persists reviews, serves history. Runtime: builds everything once per process.
 """
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
+import secrets
+import threading
 import uuid
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from datetime import date
 from typing import Any
 
+from langchain_core.language_models import BaseChatModel
+
 from roboguard import config
-from roboguard.actions import ActionService
-from roboguard.evidence.dataset import case_from_row
-from roboguard.evidence.store import CaseKey
-from roboguard.storage.repository import ReviewDetail, ReviewRepository, ReviewSummary
-from roboguard.workflow.manager import ReviewDeps, pin_case, review_case
-from roboguard.workflow.state import TrajectoryEvent
+from roboguard.contracts import DecisionProposal
+from roboguard.database import ReviewDetail, ReviewRepository, ReviewSummary, init_db, make_engine
+from roboguard.evidence import CaseKey, EvidenceStore, case_from_row
+from roboguard.llm import chat_model
+from roboguard.manager import ReviewDeps, pin_case, review_case
+from roboguard.mcp_auth import TokenIssuer
+from roboguard.mcp_server import serve_in_thread
+from roboguard.policy import PolicyPack, load_policy
+from roboguard.policy_engine import decide
+from roboguard.specialists import check_coverage
+from roboguard.state import ReviewState, TrajectoryEvent, current_findings
+
+# ================================================================================= Action Service
+
+ACTOR = "action_service"
+
+
+class DecisionMismatch(RuntimeError):
+    """The proposal does not match a recomputation from its own findings."""
+
+
+class ActionService:
+    def __init__(self, repo: ReviewRepository, pack: PolicyPack) -> None:
+        self.repo = repo
+        self.pack = pack
+
+    def record(self, review_id: str, state: ReviewState) -> DecisionProposal:
+        proposed = state["decision"]
+        recomputed = decide(
+            self.pack,
+            state["context"],
+            state["obligations"],
+            current_findings(state),
+            halted_reason=state.get("halted_reason"),
+            decision_id=proposed.decision_id,
+            now=proposed.created_at,
+        )
+        digest = proposed.digest()
+        if recomputed.digest() != digest:
+            self.repo.append_event(
+                review_id,
+                "DECISION_REJECTED",
+                ACTOR,
+                {"proposed_digest": digest, "recomputed_digest": recomputed.digest()},
+            )
+            raise DecisionMismatch("decision does not match recomputation from its findings")
+        events = [
+            (
+                "DECISION_RECORDED",
+                {
+                    "digest": digest,
+                    "assessment": proposed.assessment.value,
+                    "highest_tier": proposed.highest_tier,
+                    "primary_action": proposed.primary_action,
+                },
+            ),
+            (
+                "ACTION_PROPOSED",
+                {
+                    "action": proposed.primary_action,
+                    "executed": False,
+                    "requires_human_review": proposed.requires_human_review,
+                },
+            ),
+        ]
+        if proposed.requires_human_review:
+            events.append(("REVIEW_TASK_OPENED", {"reasons": list(proposed.review_reasons)}))
+        self.repo.record_decision(review_id, proposed, digest, actor=ACTOR, events=events)
+        return proposed
+
+
+# ================================================================================= review service
 
 MAX_SUBMISSION_BYTES = 200_000
 SUBMISSION_SECTIONS = ("robot", "deployment_plan", "claims", "cited_reports", "incident_record")
@@ -118,3 +189,54 @@ class ReviewService:
 
     def detail(self, review_id: str) -> ReviewDetail | None:
         return self.repo.get_review(review_id)
+
+
+# ======================================================================================== runtime
+
+
+@dataclass
+class Runtime:
+    service: ReviewService
+    pack: PolicyPack
+    store: EvidenceStore
+    model_name: str
+    # One review at a time per process: protects the provider rate limit and daily quota.
+    review_lock: threading.Lock = field(default_factory=threading.Lock)
+    _stack: contextlib.ExitStack = field(default_factory=contextlib.ExitStack, repr=False)
+
+    def close(self) -> None:
+        self._stack.close()
+
+
+class ConfigurationError(RuntimeError):
+    """A required deployment setting is missing."""
+
+
+def build_runtime(
+    model: BaseChatModel | None = None,
+    model_name: str = config.LLM_MODEL,
+    database_url: str = config.DATABASE_URL,
+) -> Runtime:
+    if config.ENV == "deploy" and database_url.startswith("sqlite"):
+        # A local file is erased whenever a hosted container restarts: refuse to lose history.
+        raise ConfigurationError("ROBOGUARD_DATABASE_URL must be set when ROBOGUARD_ENV=deploy")
+    pack = load_policy(
+        config.POLICY_ID, config.POLICY_VERSION, allow_draft=config.ALLOW_DRAFT_POLICY
+    )
+    check_coverage(pack)  # fail at startup, not mid-review
+    store = EvidenceStore()
+    engine = make_engine(database_url)
+    init_db(engine)
+
+    stack = contextlib.ExitStack()
+    secret = secrets.token_urlsafe(48)  # never leaves this process
+    mcp_url = stack.enter_context(serve_in_thread(store, secret))
+    deps = ReviewDeps(
+        pack=pack,
+        store=store,
+        model=model or chat_model(),
+        issuer=TokenIssuer(secret),
+        mcp_url=mcp_url,
+    )
+    service = ReviewService(deps, ReviewRepository(engine), model_name)
+    return Runtime(service=service, pack=pack, store=store, model_name=model_name, _stack=stack)

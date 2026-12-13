@@ -14,8 +14,8 @@ from pathlib import Path
 import pytest
 
 from roboguard.contracts import CaseContext
-from roboguard.evidence.store import EvidenceStore
-from roboguard.mcp.app import serve_in_thread
+from roboguard.evidence import EvidenceStore
+from roboguard.mcp_server import serve_in_thread
 from roboguard.policy import PolicyPack, parse_policy
 
 FIXTURE_POLICY = Path(__file__).parent / "fixtures" / "three_tier_policy.md"

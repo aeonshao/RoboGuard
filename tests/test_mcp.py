@@ -12,9 +12,8 @@ from conftest import MCP_SECRET as SECRET
 from fastmcp import Client
 from fastmcp.exceptions import MCPError, ToolError
 
-from roboguard.mcp.app import endpoint
-from roboguard.mcp.credentials import TokenIssuer
-from roboguard.mcp.permissions import ROLE_TOOLS, Role
+from roboguard.mcp_auth import ROLE_TOOLS, Role, TokenIssuer
+from roboguard.mcp_server import endpoint
 
 pytestmark = pytest.mark.anyio
 
