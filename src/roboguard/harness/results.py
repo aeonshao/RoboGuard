@@ -11,6 +11,7 @@ Verdicts use the golden-set vocabulary: "none", a tier id ("T1".."T4"), "unclear
 from __future__ import annotations
 
 import csv
+import os
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 
@@ -84,13 +85,19 @@ def read_rows(path: Path) -> list[RunRow]:
 
 
 def write_rows(path: Path, rows: list[RunRow]) -> None:
-    """Rewrite the file with `rows`, ordered by system, case and run."""
+    """Rewrite the file with `rows`, ordered by system, case and run.
+
+    Writes a temporary file and then swaps it in, so an interruption mid-write can never
+    leave a half-written results file: the old file stays until the new one is complete.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
     ordered = sorted(rows, key=lambda r: (r.system, r.case_id, r.run))
-    with path.open("w", newline="", encoding="utf-8") as f:
+    temp = path.with_name(path.name + ".tmp")
+    with temp.open("w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=COLUMNS)
         writer.writeheader()
         writer.writerows(_to_csv(r) for r in ordered)
+    os.replace(temp, path)
 
 
 def save_row(path: Path, row: RunRow) -> None:
