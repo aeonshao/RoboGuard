@@ -241,6 +241,15 @@ async def test_rejection_is_validated(pack, store, base_url, repo, kwargs, error
         service.actions.reject(review_id, digest, reviewer="ana", **args)
 
 
+def test_live_snapshots_reload_after_restart(pack, store, base_url, repo):
+    record = {"source_id": "LIVE-abc", "url": "https://www.iso.org/x", "text": "t"}
+    repo.save_snapshot(record)
+    repo.save_snapshot(record)  # idempotent
+    restarted = EvidenceStore()
+    ReviewService(make_deps(pack, restarted, base_url), repo, "fake")
+    assert restarted.resolve(("case-001", 2), "LIVE-abc", "/text") == (True, "t")
+
+
 # ============================================================================ submissions
 
 

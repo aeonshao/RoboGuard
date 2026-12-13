@@ -86,6 +86,13 @@ MAX_ROUNDS = int(os.environ.get("ROBOGUARD_MAX_ROUNDS", "3"))
 # Dispatches per (rule, subject) pair or open rule before it is left unresolved.
 MAX_ATTEMPTS = int(os.environ.get("ROBOGUARD_MAX_ATTEMPTS", "3"))
 
+# ============================================================================== external search
+
+# "auto": live search (Tavily) for uploaded submissions when TAVILY_API_KEY is set, frozen
+# replay for dataset cases. "replay": replay for everything.
+EXTERNAL_SEARCH = os.environ.get("ROBOGUARD_EXTERNAL_SEARCH", "auto")
+TAVILY_API_KEY = os.environ.get("TAVILY_API_KEY") or None
+
 # ============================================================================================ LLM
 
 # "<provider>:<model>" as accepted by LangChain's init_chat_model.

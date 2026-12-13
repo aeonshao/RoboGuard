@@ -12,12 +12,14 @@ open to everyone and opens instantly)
 
 ## How it works
 
-An Intake specialist maps the submission to the policy's rules. A Supervisor plans
-investigations, and six evidence specialists gather evidence through permission-scoped
-MCP tools. A deterministic validator checks every finding, an Adjudicator resolves
-conflicts, and a deterministic Policy Engine produces the decision. Similar past decisions
-are retrieved as precedents and shown to the reviewer. Proposed actions are recorded,
-never executed. Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+A scope check rejects submissions the policy does not cover. An Intake specialist maps the
+submission to the policy's rules, a Supervisor plans investigations, and six evidence
+specialists gather evidence through permission-scoped MCP tools (live standards search for
+uploads). A deterministic validator checks every finding, an Adjudicator resolves
+conflicts, and a deterministic Policy Engine produces the decision, informed by similar
+past decisions. T3/T4, unresolved and incomplete decisions take effect only after a
+reviewer approves; a rejection re-investigates only the disputed rules. Details:
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Repository
 
@@ -37,7 +39,8 @@ Requires Python 3.12+, [uv](https://docs.astral.sh/uv/) and a `.env` file (see `
 ```bash
 uv sync
 uv run streamlit run src/roboguard/app.py   # reviewer UI
-uv run pytest                                    # tests
+uv run pytest                                    # tests (offline, fake model)
+ROBOGUARD_LIVE_TESTS=1 uv run pytest tests/test_live.py   # live Gemini/Tavily checks
 ```
 
 Reviews use Gemini (`GOOGLE_API_KEY`); tests use a fake model and need no key.
@@ -56,8 +59,7 @@ Deployment: [docs/DEPLOY.md](docs/DEPLOY.md).
 | Deployment | Docker on Render |
 | Tooling | uv, pytest, Ruff |
 
-Planned (FP4): reviewer approval workflow, live web search, full evaluation on the golden
-set.
+Planned: full evaluation on the golden set once its labels are reviewed.
 
 ## Team
 

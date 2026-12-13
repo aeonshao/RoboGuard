@@ -170,6 +170,16 @@ class PlanRoundRow(Base):
     stats: Mapped[dict] = mapped_column(JSON)
 
 
+class ExternalSnapshotRow(Base):
+    """A live external retrieval, kept so citations to it still resolve after a restart."""
+
+    __tablename__ = "external_snapshots"
+
+    source_id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    record: Mapped[dict] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class CaseActionRow(Base):
     """The case status change a decision caused. Applied automatically when the decision
     needs no human review; otherwise only after a reviewer approves the exact decision."""
@@ -506,6 +516,19 @@ class ReviewRepository:
             s.add_all(self._event(review_id, kind, reviewer, p) for kind, p in events)
             s.flush()
             return override.id
+
+    def save_snapshot(self, record: dict[str, Any]) -> None:
+        with Session(self.engine) as s, s.begin():
+            if s.get(ExternalSnapshotRow, record["source_id"]) is None:
+                s.add(
+                    ExternalSnapshotRow(
+                        source_id=record["source_id"], record=record, created_at=_now()
+                    )
+                )
+
+    def snapshots(self) -> list[dict[str, Any]]:
+        with Session(self.engine) as s:
+            return [r.record for r in s.scalars(select(ExternalSnapshotRow))]
 
     def link_rerun(self, override_id: int, rerun_review_id: str) -> None:
         with Session(self.engine) as s, s.begin():

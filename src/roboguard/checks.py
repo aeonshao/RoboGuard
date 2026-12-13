@@ -137,6 +137,8 @@ def computed_fact_conflicts(
                 f.status is Status.FAIL and all(r.result == "WITHIN" for r in rows)
             )
             facts = [_spec_fact(r) for r in rows]
+            located = [(r.proposed_pointer, r.proposed) for r in rows]
+            located += [(r.limit_pointer, r.limit) for r in rows]
         elif family == "coverage":
             rows = [r for r in cov_rows if any(_related(p, r.proposed_pointer) for p in cited)]
             if not rows:
@@ -152,6 +154,8 @@ def computed_fact_conflicts(
                 f"documented {r.documented} -> {r.result}"
                 for r in rows
             ]
+            located = [(r.proposed_pointer, r.proposed) for r in rows]
+            located += [(r.documented_pointer, r.documented) for r in rows]
         if contradicts:
             out.append(
                 Conflict(
@@ -161,6 +165,14 @@ def computed_fact_conflicts(
                     subject_id=f.subject_id,
                     finding_id=f.finding_id,
                     facts=tuple(facts),
+                    implied_status=Status.FAIL if f.status is Status.PASS else Status.PASS,
+                    fact_refs=tuple(
+                        dict.fromkeys(
+                            EvidenceRef(artifact=_SUBMISSION, locator=p)
+                            for p, value in located
+                            if value is not None  # only fields that exist
+                        )
+                    ),
                 )
             )
     return out

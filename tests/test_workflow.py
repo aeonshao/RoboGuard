@@ -280,3 +280,24 @@ async def test_adjudicator_output_is_revalidated(pack, store):
     model = FakeReviewModel(resolution={"status": "FAIL", "rationale": "r"})
     resolved = await adjudicate(model, conflict, findings, rule, ctx)
     assert resolved.status is Status.FAIL and resolved.evidence == target.evidence
+
+
+async def test_computed_facts_can_decide_only_the_status_they_imply(pack, store):
+    key = next(k for k in store.case_keys() if k[0] == "case-001")
+    ctx = pin_case(store, key, pack, date(2026, 11, 27))
+    rule = next(iter(pack.rules.values()))
+    target = _finding(ctx, finding_id="target", rule_id=rule.rule_id)  # a PASS
+    fact = EvidenceRef(artifact="submission", locator="/content/robot")
+    conflict = Conflict(conflict_id="c2", kind="COMPUTED_FACT", rule_id=rule.rule_id,
+                        subject_id="submission", finding_id="target", facts=("x",),
+                        implied_status=Status.FAIL, fact_refs=(fact,))  # fmt: skip
+    fail = {"status": "FAIL", "rationale": "the fact decides", "supporting_finding_ids": []}
+    resolved = await adjudicate(
+        FakeReviewModel(resolution=fail), conflict, {"target": target}, rule, ctx
+    )
+    assert resolved.status is Status.FAIL and resolved.evidence == (fact,)
+    keep = {"status": "PASS", "rationale": "ignore the fact", "supporting_finding_ids": []}
+    resolved = await adjudicate(
+        FakeReviewModel(resolution=keep), conflict, {"target": target}, rule, ctx
+    )
+    assert resolved.status is Status.UNKNOWN  # facts can never support the opposite status

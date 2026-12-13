@@ -152,7 +152,9 @@ class EvidenceStore:
         self._scenarios: dict[CaseKey, list[dict[str, Any]]] = defaultdict(list)
         for r in load_records(SCENARIOS_FILE, dataset_dir):
             self._scenarios[(r["case_id"], r["revision"])].append(r)
-        self._external = load_records(EXTERNAL_FILE, dataset_dir)
+        self._external = load_records(EXTERNAL_FILE, dataset_dir)  # frozen replay catalog
+        self._live: dict[str, dict[str, Any]] = {}  # live retrieval snapshots, by source_id
+        self._uploaded: set[CaseKey] = set()
 
     def add_case(self, case: DatasetCase) -> CaseKey:
         """Register an uploaded submission. Uploads carry no supplemental records or
@@ -161,7 +163,20 @@ class EvidenceStore:
         if key in self._cases:
             raise ValueError(f"case {key} already exists")
         self._cases[key] = case
+        self._uploaded.add(key)
         return key
+
+    def is_uploaded(self, key: CaseKey) -> bool:
+        """Uploaded submissions use live external search; dataset cases use the replay."""
+        return key in self._uploaded
+
+    def add_live(self, record: dict[str, Any]) -> None:
+        """Keep a live retrieval snapshot so citations to it resolve. Kept apart from the
+        replay catalog, so live results never reach a dataset case's replay."""
+        self._live[record["source_id"]] = record
+
+    def live_by_url(self, url: str) -> dict[str, Any] | None:
+        return next((r for r in self._live.values() if r["url"] == url), None)
 
     def case_keys(self) -> list[CaseKey]:
         return list(self._cases)
@@ -201,6 +216,8 @@ class EvidenceStore:
         for record in self._external:
             if record.get("source_id") == artifact:
                 return resolve(record, locator)
+        if artifact in self._live:
+            return resolve(self._live[artifact], locator)
         return False, None
 
     def is_unavailable(self, key: CaseKey, tool: str, artifact_id: str | None = None) -> bool:

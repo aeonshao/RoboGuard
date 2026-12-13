@@ -24,9 +24,11 @@ Supabase Postgres.
    | `ROBOGUARD_DATABASE_URL` | Supabase **Session pooler** connection string (port 5432) |
 
    Everything else is preset in the image (see Configuration reference). No MCP secret is
-   needed. Optionally add `ROBOGUARD_ACCESS_CODE`: when set, running reviews and uploading
-   submissions require that code, which protects the free model quota on a public URL.
-   Review history stays open.
+   needed. Optional:
+   - `ROBOGUARD_ACCESS_CODE`: running reviews, uploading, approving and rejecting require
+     this code (protects the free model quota on a public URL). Review history stays open.
+   - `TAVILY_API_KEY`: live standards search for uploaded submissions. Without it, uploads
+     use the frozen replay catalog like the dataset cases.
 4. **Deploy.** The first build takes about 5 minutes. When the service shows *Live*, open
    its URL (`https://roboguard-….onrender.com`).
 

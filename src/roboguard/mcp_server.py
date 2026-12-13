@@ -32,6 +32,7 @@ from roboguard.tools import check_revision as _check_revision
 from roboguard.tools import compare_quantity as _compare_quantity
 from roboguard.tools import coverage_check as _coverage_check
 from roboguard.tools import spec_check as _spec_check
+from roboguard.websearch import LiveSearch
 
 # ======================================================== RoboGuard MCP (internal evidence tools)
 
@@ -497,6 +498,7 @@ def build_internal_server(store: EvidenceStore, secret: str) -> FastMCP:
 MAX_QUERY_CHARS = 120
 EXCERPT_CHARS = 200
 _SCOPE = "external authoritative-source replay catalog"
+_LIVE_SCOPE = "live search of standards bodies and certification registries"
 _YEAR_SUFFIX = re.compile(r"-(?:19|20)\d\d$")
 
 
@@ -520,7 +522,10 @@ def _unavailable(message: str) -> ToolResult:
     )
 
 
-def build_external_server(store: EvidenceStore, secret: str) -> FastMCP:
+def build_external_server(
+    store: EvidenceStore, secret: str, live: LiveSearch | None = None
+) -> FastMCP:
+    """`live`: real search for uploaded submissions; dataset cases always use the replay."""
     mcp = FastMCP(
         "roboguard-external",
         auth=verifier(Server.EXTERNAL, secret),
@@ -566,12 +571,20 @@ def build_external_server(store: EvidenceStore, secret: str) -> FastMCP:
         _, key = caller()
         if store.is_unavailable(key, "web_search"):
             return _unavailable("external search failed")
-        hits = [r for r in catalog if _matches(designation_core(r["standard"]), query)]
+        scope = _SCOPE
+        if live is not None and store.is_uploaded(key):
+            scope = _LIVE_SCOPE
+            try:
+                hits = live.search(query)
+            except Exception as e:  # a failed search is a tool failure, never evidence
+                return _unavailable(f"external search failed: {type(e).__name__}")
+        else:
+            hits = [r for r in catalog if _matches(designation_core(r["standard"]), query)]
         if not hits:
             return _unavailable("no authoritative source matched the query")
         return ToolResult(
             outcome=ToolOutcome.FOUND,
-            scope=_SCOPE,
+            scope=scope,
             scope_complete=False,
             data=[
                 {
@@ -596,9 +609,10 @@ def build_external_server(store: EvidenceStore, secret: str) -> FastMCP:
 
         data: {source_id, url, publisher, standard, retrieved_on, access, snapshot_kind,
         content_sha256, text}. snapshot_kind describes what was captured.
-        CURATED_PARAPHRASE_NOT_FULL_DOCUMENT means only catalog-level facts are established
-        (identity, edition, publication status, general scope). Detailed normative clause
-        content is NOT established by such a record; questions that depend on it must be
+        CURATED_PARAPHRASE_NOT_FULL_DOCUMENT and LIVE_SEARCH_EXCERPT mean only catalog-level
+        facts are established (identity, edition, publication status, general scope).
+        LIVE_PAGE_EXTRACT is the retrieved page text. Detailed normative clause content is NOT
+        established unless the record's text states it; questions that depend on it must be
         UNKNOWN.
 
         Outcomes:
@@ -612,7 +626,16 @@ def build_external_server(store: EvidenceStore, secret: str) -> FastMCP:
         _, key = caller()
         if store.is_unavailable(key, "web_fetch"):
             return _unavailable("external retrieval failed")
-        record = next((r for r in catalog if r["url"] == url), None)
+        if live is not None and store.is_uploaded(key):
+            searched = store.live_by_url(url)
+            record = None
+            if searched is not None:
+                try:
+                    record = live.fetch(url, searched["standard"]) or searched
+                except Exception as e:
+                    return _unavailable(f"external retrieval failed: {type(e).__name__}")
+        else:
+            record = next((r for r in catalog if r["url"] == url), None)
         if record is None:
             return ToolResult(
                 outcome=ToolOutcome.INVALID,
@@ -651,9 +674,9 @@ EXTERNAL_PATH = "/external"
 MCP_PATH = "/mcp"
 
 
-def build_app(store: EvidenceStore, secret: str) -> Starlette:
+def build_app(store: EvidenceStore, secret: str, live: LiveSearch | None = None) -> Starlette:
     internal = build_internal_server(store, secret).http_app(path=MCP_PATH)
-    external = build_external_server(store, secret).http_app(path=MCP_PATH)
+    external = build_external_server(store, secret, live).http_app(path=MCP_PATH)
     return Starlette(
         routes=[Mount(INTERNAL_PATH, app=internal), Mount(EXTERNAL_PATH, app=external)],
         lifespan=combine_lifespans(internal.lifespan, external.lifespan),
@@ -666,17 +689,21 @@ def endpoint(base_url: str, external: bool = False) -> str:
 
 
 @contextmanager
-def serve_in_thread(store: EvidenceStore, secret: str, startup_timeout: float = 10.0):
-    """Serve both MCP servers on a free localhost port for the duration of the block.
-
-    For tests and single-process dev tools; deployments run `python -m roboguard.mcp`.
-    Yields the base URL.
-    """
+def serve_in_thread(
+    store: EvidenceStore,
+    secret: str,
+    live: LiveSearch | None = None,
+    startup_timeout: float = 10.0,
+):
+    """Serve both MCP servers on a free localhost port for the duration of the block; yields
+    the base URL. The app, tests and the evaluation command all serve MCP this way."""
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
     server = uvicorn.Server(
-        uvicorn.Config(build_app(store, secret), host="127.0.0.1", port=port, log_level="warning")
+        uvicorn.Config(
+            build_app(store, secret, live), host="127.0.0.1", port=port, log_level="warning"
+        )
     )
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()

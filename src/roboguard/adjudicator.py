@@ -49,8 +49,9 @@ subject. You do not decide the case outcome, severity, action or approval.
 Return the Resolution object:
 - status: PASS, FAIL or UNKNOWN (NOT_APPLICABLE only if a listed finding already holds it).
 - rationale: which facts and criteria decide it, with values.
-- supporting_finding_ids: IDs of listed findings whose cited evidence supports your status.
-  Required unless status is UNKNOWN; use only IDs given below.
+- supporting_finding_ids: IDs of listed findings whose cited evidence supports your status;
+  use only IDs given below. Leave it empty when the computed facts alone decide the
+  status.
 - evidence_question: only for UNKNOWN; otherwise null."""
 
 
@@ -90,8 +91,12 @@ def _fallback(conflict: Conflict, context: CaseContext, reason: str) -> Finding:
     )
 
 
-def _finding(conflict, context, status, rationale, supporting, requested=()) -> Finding:
-    evidence = tuple(dict.fromkeys(r for f in supporting for r in f.evidence))
+def _finding(
+    conflict, context, status, rationale, supporting, requested=(), extra_evidence=()
+) -> Finding:
+    """The resolution finding. Evidence comes only from the supporting findings and, when
+    the computed facts decide, from the fields those facts compared."""
+    evidence = tuple(dict.fromkeys([*(r for f in supporting for r in f.evidence), *extra_evidence]))
     scope = tuple(dict.fromkeys(s for f in supporting for s in f.inspected_scope))
     return Finding(
         finding_id=f"{conflict.conflict_id}:resolution",
@@ -136,9 +141,11 @@ async def adjudicate(
         return _finding(conflict, context, status, res.rationale, supporting, question)
     if status is Status.NOT_APPLICABLE and not any(f.status is status for f in involved):
         return _fallback(conflict, context, "NOT_APPLICABLE not held by any listed finding")
-    if not supporting or not any(f.evidence or f.inspected_scope for f in supporting):
-        return _fallback(conflict, context, f"{status.value} without supporting findings")
+    facts_decide = status is conflict.implied_status and bool(conflict.fact_refs)
+    if not facts_decide and not any(f.evidence or f.inspected_scope for f in supporting):
+        return _fallback(conflict, context, f"{status.value} without supporting evidence")
     try:
-        return _finding(conflict, context, status, res.rationale, supporting)
+        extra = conflict.fact_refs if facts_decide else ()
+        return _finding(conflict, context, status, res.rationale, supporting, extra_evidence=extra)
     except ValueError as e:  # e.g. supporting findings carry no usable evidence
         return _fallback(conflict, context, str(e))

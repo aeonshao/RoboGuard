@@ -9,10 +9,12 @@ from pydantic import BaseModel, ConfigDict
 from roboguard.contracts import (
     CaseContext,
     DecisionProposal,
+    EvidenceRef,
     Finding,
     InvestigationTask,
     Obligation,
     PrecedentMatch,
+    Status,
 )
 from roboguard.evidence import Subject
 from roboguard.runner import Rejection
@@ -63,7 +65,9 @@ class Conflict(_Frozen):
     """A disagreement the Adjudicator must resolve for one (rule, subject) pair.
 
     `facts` are deterministic statements (computed results, prerequisite outcomes) that
-    the Adjudicator may rely on; they contain no raw artifact text.
+    the Adjudicator may rely on; they contain no raw artifact text. For a computed-fact
+    conflict, `implied_status` is the status the facts point to and `fact_refs` locate the
+    compared fields, so a resolution can rest on the facts themselves.
     """
 
     conflict_id: str
@@ -73,6 +77,8 @@ class Conflict(_Frozen):
     finding_id: str
     related_finding_ids: tuple[str, ...] = ()
     facts: tuple[str, ...] = ()
+    implied_status: Status | None = None
+    fact_refs: tuple[EvidenceRef, ...] = ()
 
 
 class PlanStats(_Frozen):

@@ -22,6 +22,7 @@ from typing import Any
 
 from langchain_core.embeddings import Embeddings
 from langchain_core.language_models import BaseChatModel
+from tavily import TavilyClient
 
 from roboguard import config
 from roboguard.contracts import Assessment, DecisionProposal, Finding, RuleStatus
@@ -45,6 +46,7 @@ from roboguard.policy_engine import decide
 from roboguard.precedents import system_record
 from roboguard.specialists import check_coverage
 from roboguard.state import RerunSeed, ReviewState, TrajectoryEvent, current_findings
+from roboguard.websearch import LiveSearch
 
 # ================================================================================= Action Service
 
@@ -242,6 +244,8 @@ class ReviewService:
         self.repo = repo
         self.model_name = model_name
         self.actions = ActionService(repo, deps.pack)
+        for record in repo.snapshots():  # live retrievals cited by earlier reviews
+            deps.store.add_live(record)
         for row in repo.submissions():  # make earlier uploads reviewable again
             key = (row["id"], row["revision"])
             if key not in deps.store.case_keys():
@@ -399,7 +403,15 @@ def build_runtime(
 
     stack = contextlib.ExitStack()
     secret = secrets.token_urlsafe(48)  # never leaves this process
-    mcp_url = stack.enter_context(serve_in_thread(store, secret))
+    live = None
+    if config.EXTERNAL_SEARCH == "auto" and config.TAVILY_API_KEY:
+
+        def keep(record: dict) -> None:
+            store.add_live(record)
+            repo.save_snapshot(record)
+
+        live = LiveSearch(TavilyClient(config.TAVILY_API_KEY), on_snapshot=keep)
+    mcp_url = stack.enter_context(serve_in_thread(store, secret, live))
     deps = ReviewDeps(
         pack=pack,
         store=store,
