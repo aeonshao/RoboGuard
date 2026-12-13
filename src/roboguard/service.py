@@ -358,6 +358,10 @@ class ReviewService:
     def history(self, limit: int = 100, case_id: str | None = None) -> list[ReviewSummary]:
         return self.repo.list_reviews(limit, case_id)
 
+    def latest_reviews(self) -> list[ReviewSummary]:
+        """The most recent review of every case revision (for the case queue)."""
+        return self.repo.latest_reviews()
+
     def detail(self, review_id: str) -> ReviewDetail | None:
         return self.repo.get_review(review_id)
 

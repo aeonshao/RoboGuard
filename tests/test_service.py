@@ -140,6 +140,17 @@ async def test_infrastructure_failure_is_recorded_not_raised(
 # ============================================================================ Action Service
 
 
+def test_latest_reviews_returns_only_the_newest_review_of_each_case(pack, store, repo):
+    one = pin_case(store, key_of(store, "case-001"), pack, REF)
+    two = pin_case(store, key_of(store, "case-002"), pack, REF)
+    repo.start_review("old", one, "fake")
+    repo.fail_review("old", "boom")
+    repo.start_review("other", two, "fake")
+    repo.start_review("new", one, "fake")  # started last: the newest review of case-001
+    latest = {(r.case_id, r.revision): r.id for r in repo.latest_reviews()}
+    assert latest == {("case-001", one.revision): "new", ("case-002", two.revision): "other"}
+
+
 async def test_action_service_refuses_a_tampered_decision(pack, store, base_url, repo):
     deps = make_deps(pack, store, base_url)
     context = pin_case(store, key_of(store, "case-001"), pack, REF)
@@ -386,6 +397,31 @@ def test_history_lists_past_reviews(ui):
     assert len(history.dataframe) == 1 and len(history.dataframe[0].value) == 1
 
 
+QUEUE_SCRIPT = """
+from roboguard import service, views
+views.queue_page(service.build_runtime())
+"""
+
+
+def test_queue_lists_every_case_and_shows_a_reviewed_case_status(ui, tmp_path):
+    app, _ = ui
+    queue_file = tmp_path / "queue_page.py"
+    queue_file.write_text(QUEUE_SCRIPT)
+    queue = AppTest.from_file(str(queue_file), default_timeout=TIMEOUT)
+    queue.run()
+    assert not queue.exception
+    assert queue.title[0].value == "Case queue"
+    table = queue.dataframe[0].value
+    assert len(table) > 100 and set(table["status"]) == {"Not reviewed"}
+
+    app.run()
+    _button(app, "Run review").click().run()  # reviews the first dataset case
+    queue.run()
+    statuses = queue.dataframe[0].value["status"]
+    assert not queue.exception
+    assert (statuses != "Not reviewed").sum() == 1  # that case now shows its review status
+
+
 def test_access_code_gates_running_and_uploading(ui, monkeypatch):
     app, history = ui
     monkeypatch.setattr(service_module.config, "ACCESS_CODE", "open-sesame")
@@ -452,3 +488,10 @@ def test_reviewer_can_reject_and_see_the_rerun(ui):
     history.run()
     workflows = [row["workflow"] for row in history.dataframe[0].value.to_dict("records")]
     assert sorted(workflows) == ["Awaiting approval", "Rejected"]
+
+    # In the queue the case shows its newest review (the re-run), not the rejected one.
+    queue_file = Path(history._script_path).with_name("queue_page.py")
+    queue_file.write_text(QUEUE_SCRIPT)
+    queue = AppTest.from_file(str(queue_file), default_timeout=TIMEOUT).run()
+    statuses = set(queue.dataframe[0].value["status"])
+    assert "Awaiting approval" in statuses and "Rejected" not in statuses

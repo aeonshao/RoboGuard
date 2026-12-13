@@ -1,6 +1,6 @@
 """Streamlit entry point:  streamlit run src/roboguard/app.py
 
-Builds the process-wide Runtime once (cached) and routes between the two pages. A startup
+Builds the process-wide Runtime once (cached) and routes between the pages. A startup
 failure (configuration, database, policy) is shown as an error page with a hint.
 """
 
@@ -38,6 +38,7 @@ except Exception as e:  # never cached: the next page load retries startup
 
 st.navigation(
     [
+        st.Page(lambda: views.queue_page(rt), title="Case queue", url_path="queue"),
         st.Page(
             lambda: views.review_page(rt), title="Review a case", url_path="review", default=True
         ),

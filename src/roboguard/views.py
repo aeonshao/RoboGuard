@@ -1,4 +1,4 @@
-"""Reviewer UI pages: review a case, review history, and the result view.
+"""Reviewer UI pages: case queue, review a case, review history, and the result view.
 
 Untrusted text (submissions, evidence values, model rationales) is rendered only as plain
 text, code, JSON or tables, never Markdown.
@@ -15,6 +15,7 @@ import streamlit as st
 
 from roboguard import config
 from roboguard.database import COMPLETED, FAILED, RUNNING, ReviewDetail
+from roboguard.review_queue import STATUS_ORDER, build_queue, status_counts
 from roboguard.service import (
     UPLOAD_PREFIX,
     DecisionMismatch,
@@ -40,11 +41,16 @@ WORKFLOW_LABELS = {
 }
 
 
-def _case_label(rt: Runtime, key: tuple[str, int]) -> str:
+def _case_name(rt: Runtime, key: tuple[str, int]) -> str:
+    """A short human name for a case: its robot model and deployment site."""
     content = rt.service.case_content(key)
     plan = content.get("deployment_plan") or {}
     robot = content.get("robot") or {}
-    return f"{key[0]} (rev {key[1]}) · {robot.get('model', '?')} · {plan.get('site', '?')}"
+    return f"{robot.get('model', '?')} · {plan.get('site', '?')}"
+
+
+def _case_label(rt: Runtime, key: tuple[str, int]) -> str:
+    return f"{key[0]} (rev {key[1]}) · {_case_name(rt, key)}"
 
 
 # ==================================================================================== review page
@@ -155,6 +161,82 @@ def _run(rt: Runtime, key: tuple[str, int]) -> None:
     finally:
         rt.review_lock.release()
     st.session_state["review_id"] = review_id
+
+
+# ===================================================================================== queue page
+
+
+def queue_page(rt: Runtime) -> None:
+    st.title("Case queue")
+    st.caption(
+        "Every case with the status of its latest review. Cases awaiting your approval are "
+        "listed first. Select a case to see its decision and evidence, approve or reject it, "
+        "or run its first review."
+    )
+    rows = build_queue(
+        rt.service.cases(), rt.service.latest_reviews(), lambda key: _case_name(rt, key)
+    )
+    counts = status_counts(rows)
+    for col, (status, n) in zip(st.columns(len(counts) or 1), counts.items(), strict=False):
+        col.metric(status, n)
+
+    # Offer every status so the filter keeps its choices as cases change status.
+    shown = st.multiselect("Show statuses", list(STATUS_ORDER), default=list(STATUS_ORDER))
+    search = st.text_input("Filter by case ID or name", placeholder="case-071").strip().lower()
+    visible = [
+        r
+        for r in rows
+        if r.status in shown and (not search or search in f"{r.case_id} {r.name}".lower())
+    ]
+    if not visible:
+        st.info("No cases match these filters.")
+        return
+    table = [
+        {
+            "case": r.case_id,
+            "rev": r.key[1],
+            "name": r.name,
+            "status": r.status,
+            "assessment": r.review.assessment if r.review else None,
+            "tier": r.review.highest_tier if r.review else None,
+            "proposed action": r.review.primary_action if r.review else None,
+            "last reviewed": r.last_reviewed.strftime("%Y-%m-%d %H:%M") if r.review else None,
+        }
+        for r in visible
+    ]
+    # No widget key: Streamlit then resets the selection whenever the table changes, so a
+    # row number can never point at a different case after filtering or a status change.
+    selection = st.dataframe(table, hide_index=True, on_select="rerun", selection_mode="single-row")
+    picked = selection.selection.rows
+    if not picked:
+        return
+    row = visible[picked[0]]
+    st.divider()
+    if row.review is None:
+        _queue_run(rt, row.key, "not reviewed yet")
+        return
+    result_view(rt, row.review.id)
+    if row.review.status in (FAILED, RUNNING):  # a crash or an interrupted review
+        _queue_run(rt, row.key, "run it again")
+
+
+def _queue_run(rt: Runtime, key: tuple[str, int], note: str) -> None:
+    """Show a case's submission and let an unlocked reviewer run a review of it."""
+    # Case text is untrusted, so the name is shown as plain text, never in a Markdown heading.
+    st.subheader(f"{key[0]} (revision {key[1]}): {note}")
+    st.text(_case_name(rt, key))
+    with st.expander("Submission content", expanded=False):
+        st.json(rt.service.case_content(key), expanded=False)
+    if not _access_granted():
+        return
+    busy = rt.review_lock.locked()
+    if busy:
+        st.info("Another review is running. Reviews run one at a time.")
+    if st.button("Run review", type="primary", disabled=busy, key=f"queue-run-{key}"):
+        _run(rt, key)
+        if review_id := st.session_state.get("review_id"):
+            st.divider()
+            result_view(rt, review_id)  # the queue shows the new status on the next refresh
 
 
 # =================================================================================== history page
