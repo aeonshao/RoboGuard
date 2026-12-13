@@ -7,11 +7,16 @@ One chat model instance is shared per process so its rate limiter covers every c
 
 from __future__ import annotations
 
+import json
+
+from json_repair import repair_json
 from langchain.chat_models import init_chat_model
 from langchain.embeddings import init_embeddings
 from langchain_core.embeddings import Embeddings
 from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langchain_core.rate_limiters import InMemoryRateLimiter
+from pydantic import BaseModel, ValidationError
 
 from roboguard import config
 
@@ -77,3 +82,49 @@ def embedding_model(spec: str = config.EMBEDDING_MODEL) -> Embeddings:
     if not sep or not name:
         raise ValueError(f"embeddings spec must be '<provider>:<model>', got {spec!r}")
     return init_embeddings(name, provider=provider)
+
+
+async def structured_call[T: BaseModel](
+    model: BaseChatModel, schema: type[T], messages: list[BaseMessage]
+) -> tuple[T | None, str | None, bool]:
+    """Ask for a `schema` object; returns (result, error, repaired).
+
+    If the model's output does not parse, its JSON is repaired (truncation, trailing commas,
+    unquoted keys); if that still fails, the model gets one retry with the parse error.
+    `repaired` records that either step was needed. Provider misconfiguration raises.
+    """
+    errors: list[str] = []
+    for attempt in range(2):
+        try:
+            out = await model.with_structured_output(schema, include_raw=True).ainvoke(messages)
+        except Exception as e:
+            raise_if_configuration_error(e)
+            return None, f"{type(e).__name__}: {e}", attempt > 0
+        if isinstance(out.get("parsed"), schema):
+            return out["parsed"], None, attempt > 0
+        raw = out.get("raw")
+        text = _raw_text(raw)
+        try:
+            return schema.model_validate(repair_json(text, return_objects=True)), None, True
+        except (ValidationError, ValueError, TypeError) as e:
+            errors.append(f"{type(e).__name__}: {str(e)[:300]}")
+        messages = [
+            *messages,
+            *([raw] if isinstance(raw, AIMessage) else []),
+            HumanMessage(
+                "Your previous reply could not be read as the required JSON object "
+                f"({errors[-1]}). Reply again with only that JSON object."
+            ),
+        ]
+    return None, "; ".join(errors), True
+
+
+def _raw_text(raw: object) -> str:
+    """The JSON text a model produced, from a tool call's arguments or its message text."""
+    if isinstance(raw, AIMessage):
+        if raw.tool_calls:
+            return json.dumps(raw.tool_calls[0]["args"])
+        if raw.invalid_tool_calls:
+            return str(raw.invalid_tool_calls[0].get("args") or "")
+        return raw.text if isinstance(raw.text, str) else str(raw.content)
+    return str(raw or "")

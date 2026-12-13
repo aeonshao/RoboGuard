@@ -57,6 +57,7 @@ class Assessment(StrEnum):
     VIOLATIONS_FOUND = "VIOLATIONS_FOUND"
     UNRESOLVED = "UNRESOLVED"
     INCOMPLETE = "INCOMPLETE"
+    UNSUPPORTED = "UNSUPPORTED"  # outside the policy's scope: never reviewed as compliant
 
 
 # Actions the Policy Engine proposes when no tier action applies. Tier actions

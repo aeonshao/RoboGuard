@@ -68,7 +68,8 @@ async def test_clean_case_is_compliant_and_every_rule_is_covered(pack, store, ba
     dispatched = {r.task.capability for r in state["tasks"]}
     assert dispatched == pack.capabilities
     assert any(e.action == "adjusted plan" for e in state["trajectory"])
-    assert model.calls[0] == "Intake Specialist" and "Case Supervisor" in model.calls
+    assert model.calls[:2] == ["Scope Check", "Intake Specialist"]
+    assert "Case Supervisor" in model.calls
 
 
 async def test_failure_sets_tier_from_the_pack(pack, store, base_url):
@@ -95,16 +96,32 @@ async def test_manifest_na_closes_only_non_screening_rules(pack, store, base_url
     assert outcomes[screening.rule_id].status == "PASS"
 
 
-async def test_supervisor_routing_is_validated(pack, store, base_url):
-    plan = [
-        {"capability": "made_up", "rule_ids": ["X"], "question": "q"},
-        {"capability": sorted(pack.capabilities)[0], "rule_ids": list(pack.rules), "question": "q"},
-    ]
-    state, _ = await review(pack, store, base_url, plan_tasks=plan)
+async def test_plan_by_work_id_is_split_by_specialist_and_measured(pack, store, base_url):
+    # one task naming every required item across all specialists, plus an invented ID
+    plan = [{"extra_ids": ["W999"], "question": "Check everything."}]
+    state, _ = await review(pack, store, base_url, plan_select=plan)
     details = [e.detail for e in state["trajectory"] if e.action == "adjusted plan"]
-    assert any("unknown capability 'made_up'" in d for d in details)
-    assert any("not served by" in d for d in details)
+    assert any("unknown work IDs ['W999']" in d for d in details)
+    first = state["planning"][0]
+    assert (first.planned, first.backfilled, first.invalid_ids) == (first.required, 0, 1)
+    round1 = {r.task.capability for r in state["tasks"] if r.round == 1}
+    assert len(round1) > 1  # the mixed task was split by capability
     assert state["decision"].assessment is Assessment.COMPLIANT
+
+
+async def test_empty_plan_is_backfilled_and_counted(pack, store, base_url):
+    state, _ = await review(pack, store, base_url)
+    first = state["planning"][0]
+    assert first.required > 0 and first.planned == 0 and first.backfilled == first.required
+    assert state["decision"].assessment is Assessment.COMPLIANT
+
+
+async def test_invalid_plan_json_is_repaired(pack, store, base_url):
+    broken = '{"tasks": [{"work_ids": ["W1", "W2"], "question": "Check these.",}], '
+    state, _ = await review(pack, store, base_url, plan_raw=broken)
+    first = state["planning"][0]
+    assert first.repaired and not first.failed and first.planned == 2
+    assert any("(output repaired)" in e.detail for e in state["trajectory"])
 
 
 async def test_silent_specialist_exhausts_budget_and_case_is_incomplete(pack, store, base_url):
@@ -146,15 +163,41 @@ async def test_computed_fact_conflict_is_adjudicated(pack, store, base_url):
 
 async def test_unknown_triggers_follow_up_then_manual_review(pack, store, base_url):
     rule = rule_where(pack, lambda r, t: t.always_screen)
-    plan = [{"capability": rule.capability, "rule_ids": [rule.rule_id],
-             "subject_ids": ["submission"], "question": "Find the missing record."}]  # fmt: skip
+    plan = [{"kinds": ("UNKNOWN",), "rule_id": rule.rule_id, "question": "Find the record."}]
     state, _ = await review(
-        pack, store, base_url, statuses={rule.rule_id: "UNKNOWN"}, plan_tasks=plan
+        pack, store, base_url, statuses={rule.rule_id: "UNKNOWN"}, plan_select=plan
     )
     attempts = state["attempts"][f"{rule.rule_id}|submission"]
     assert attempts == 2  # initial + one follow-up, then the attempt limit
     d = state["decision"]
     assert d.assessment is Assessment.UNRESOLVED and d.requires_human_review
+
+
+# ============================================================================ scope check
+
+
+async def test_out_of_scope_case_is_unsupported_and_runs_no_specialist(pack, store, base_url):
+    verdict = {"verdict": "OUT_OF_SCOPE", "reason": "An aerial drone, not a ground robot."}
+    state, model = await review(pack, store, base_url, scope=verdict)
+    d = state["decision"]
+    assert d.assessment is Assessment.UNSUPPORTED and d.requires_human_review
+    assert d.primary_action == "REFER_MANUAL_ASSESSMENT"
+    assert any("aerial drone" in r for r in d.review_reasons)
+    assert model.calls == ["Scope Check"]  # no Intake, Supervisor or specialists
+
+
+@pytest.mark.parametrize(
+    "verdict", [{"verdict": "UNCLEAR", "reason": "Not enough detail."}, {"verdict": "bogus"}]
+)
+async def test_unclear_or_failed_scope_check_proceeds(pack, store, base_url, verdict):
+    state, model = await review(pack, store, base_url, scope=verdict)
+    assert state["decision"].assessment is Assessment.COMPLIANT
+    assert "Intake Specialist" in model.calls
+
+
+def test_scope_section_comes_from_the_pack(pack):
+    assert pack.scope_definition().startswith("## ")
+    assert "scope" in pack.scope_definition().splitlines()[0].lower()
 
 
 # ============================================================================ validator

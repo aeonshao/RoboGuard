@@ -126,14 +126,32 @@ async def _run(case_ids: list[str], out: Path | None) -> None:
             issuer=TokenIssuer(secret),
             mcp_url=url,
         )
+        planning = []
         for case_id in case_ids:
             key = next(k for k in store.case_keys() if k[0] == case_id)
             started = time.monotonic()
             state = await review_case(deps, pin_case(store, key, pack, cfg.reference_date))
             _report(case_id, state, labels.get(case_id), time.monotonic() - started)
+            planning += state.get("planning", [])
             if out:
                 out.mkdir(parents=True, exist_ok=True)
                 _dump(out / f"{case_id}.json", state)
+        _report_planning(planning)
+
+
+def _report_planning(stats) -> None:
+    """Supervisor reliability over all runs: how much required work the manager filled in."""
+    required = sum(p.required for p in stats)
+    if not required:
+        return
+    backfilled = sum(p.backfilled for p in stats)
+    print(
+        f"\n===== Supervisor plans: {len(stats)} rounds, {required} required items, "
+        f"{backfilled} backfilled by the manager ({backfilled / required:.0%}), "
+        f"{sum(p.invalid_ids for p in stats)} invalid IDs, "
+        f"{sum(p.repaired for p in stats)} repaired outputs, "
+        f"{sum(p.failed for p in stats)} failures"
+    )
 
 
 def _report(case_id, state, label, seconds) -> None:

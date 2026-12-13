@@ -98,7 +98,8 @@ async def test_review_is_persisted_and_retrievable(pack, store, base_url, repo):
     assert all(
         f["evidence"] or f["inspected_scope"] for f in detail.findings if f["status"] != "UNKNOWN"
     )
-    assert detail.trajectory[0]["actor"] == "intake"
+    assert [t["actor"] for t in detail.trajectory[:2]] == ["scope check", "intake"]
+    assert detail.planning and detail.planning[0]["required"] > 0  # plan coverage stored
     assert detail.trajectory[-1]["actor"] == "policy engine"
     assert detail.usage["model_calls"] > 0
     assert [e.action for e in streamed] == [

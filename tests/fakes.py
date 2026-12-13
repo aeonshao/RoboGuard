@@ -17,19 +17,25 @@ _PAIR = re.compile(r"^- (\S+) / (\S+)$", re.M)
 _INDEX = re.compile(r"^- (\S+) — ", re.M)
 _CATALOG = re.compile(r"^(\S+) \| (\S+) \| (/\S*)$", re.M)
 _ASSIGNED = re.compile(r"## Assigned rules\n\n(.+)")
+_WORK = re.compile(r"^- (W\d+) (PAIR|OPEN|UNKNOWN|CLOSED) (\S+)", re.M)
 _RESPONSE_TOOL = re.compile(r"calling the (\w+) tool")
 
 
 class FakeReviewModel(BaseChatModel):
     """statuses: rule_id -> Status (default PASS). manifest: rule_id -> (applicability,
     subjects); default APPLICABLE for 'submission'. silent: specialist titles that never
-    submit. plan_tasks: Supervisor tasks. resolution: Adjudicator answer."""
+    submit. plan_select: Supervisor tasks, each picking work IDs from its prompt by kind
+    (default: required kinds) and optionally rule, plus any `extra_ids`. plan_raw: make the
+    Supervisor reply with this raw text instead (to test JSON repair). resolution:
+    Adjudicator answer."""
 
     statuses: dict[str, str] = Field(default_factory=dict)
     manifest: dict[str, tuple[str, list[str]]] = Field(default_factory=dict)
     silent: set[str] = Field(default_factory=set)
-    plan_tasks: list[dict] = Field(default_factory=list)
+    plan_select: list[dict] = Field(default_factory=list)
+    plan_raw: str | None = None
     resolution: dict | None = None
+    scope: dict | None = None  # Scope Check answer (default: in scope)
     calls: list[str] = Field(default_factory=list)
     prompts: list[tuple[str, str]] = Field(default_factory=list)  # (role, task message)
 
@@ -54,7 +60,26 @@ class FakeReviewModel(BaseChatModel):
 
     def _answer(self, role: str, system: str, human: str) -> AIMessage:
         if role == "Case Supervisor":
-            return self._call("Plan", {"tasks": self.plan_tasks, "rationale": "fake plan"})
+            if self.plan_raw is not None:
+                return AIMessage(content=self.plan_raw)
+            work = _WORK.findall(human)
+            tasks = [
+                {
+                    "work_ids": [
+                        wid
+                        for wid, kind, rule in work
+                        if kind in sel.get("kinds", ("PAIR", "OPEN"))
+                        and sel.get("rule_id") in (None, rule)
+                    ]
+                    + sel.get("extra_ids", []),
+                    "question": sel.get("question", "Investigate."),
+                }
+                for sel in self.plan_select
+            ]
+            return self._call("Plan", {"tasks": tasks, "rationale": "fake plan"})
+        if role == "Scope Check":
+            verdict = self.scope or {"verdict": "IN_SCOPE", "reason": "fake"}
+            return self._call("ScopeVerdict", verdict)
         if role == "Semantic Adjudicator":
             ids = re.findall(r"^- id (\S+):", human, re.M)
             res = self.resolution or {"status": "UNKNOWN", "rationale": "r",

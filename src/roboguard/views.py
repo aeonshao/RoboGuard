@@ -29,6 +29,7 @@ ASSESSMENT_LABELS = {
     "VIOLATIONS_FOUND": ("Violations found", "red"),
     "UNRESOLVED": ("Unresolved", "orange"),
     "INCOMPLETE": ("Incomplete", "gray"),
+    "UNSUPPORTED": ("Unsupported: outside the policy's scope", "violet"),
 }
 MAX_EVIDENCE_CHARS = 800
 WORKFLOW_LABELS = {
@@ -463,6 +464,11 @@ def _provenance(rt: Runtime, detail: ReviewDetail) -> None:
     )
     st.write("**Audit events**")
     st.dataframe(rt.service.repo.events(detail.summary.id), hide_index=True)
+    if detail.planning:
+        st.write(
+            "**Supervisor plan coverage** (required work the plan covered vs the manager filled in)"
+        )
+        st.dataframe(detail.planning, hide_index=True)
     st.write("**Specialist tasks**")
     st.dataframe(
         [

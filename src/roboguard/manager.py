@@ -1,7 +1,9 @@
 """Workflow manager: runs one case review as a LangGraph graph.
 
-    intake ──► plan ──► dispatch ──► adjudicate ──► plan … ──► recall ──► decide
+    scope ──► intake ──► plan ──► dispatch ──► adjudicate ──► plan … ──► recall ──► decide
+      └──────────────────────(out of scope)────────────────────────────────────────┘
 
+scope       Semantic scope check; a clear out-of-scope verdict ends the review UNSUPPORTED.
 intake      Intake builds the manifest; rules become obligations, open rules, or (for an
             evidenced N/A on a non-screening rule) closed rules.
 plan        Supervisor proposes tasks; the manager drops invalid ones and backfills gaps.
@@ -49,6 +51,7 @@ from roboguard.policy import PolicyPack
 from roboguard.policy_engine import decide as engine_decide
 from roboguard.precedents import PrecedentStore, describe_case
 from roboguard.runner import Budget, SpecialistRun, run_specialist
+from roboguard.scope import check_scope
 from roboguard.specialists import (
     SpecialistSpec,
     check_coverage,
@@ -58,14 +61,22 @@ from roboguard.specialists import (
 )
 from roboguard.state import (
     Conflict,
+    PlanStats,
     RerunSeed,
     ReviewState,
     TaskRecord,
     TrajectoryEvent,
     pair_key,
 )
+from roboguard.supervisor import REQUIRED_KINDS, WorkItem
 
 MANAGER = "workflow manager"
+# State of a run that ends before Intake (out of scope): no work, no findings.
+_EMPTY_RUN: dict = {
+    "catalog": [], "manifest": [], "obligations": [], "open_rules": [], "findings": {},
+    "current": {}, "attempts": {}, "queue": [], "tasks": [], "conflicts": [],
+    "seen_conflicts": [], "round": 0, "halted_reason": None,
+}  # fmt: skip
 DEFAULT_QUESTION = (
     "Evaluate the assigned rules for the listed subjects, or establish which subjects they "
     "apply to."
@@ -237,6 +248,33 @@ class ReviewManager:
             question=question,
         )
 
+    # ======================================================================== scope
+
+    async def scope(self, state: ReviewState) -> dict:
+        """Semantic scope check. A clear OUT_OF_SCOPE verdict ends the review as UNSUPPORTED
+        without running any specialist; anything else proceeds to Intake."""
+        if state.get("seed"):
+            return {}  # a re-run reviews a case already found in scope
+        content = self.d.store.content(self._key(state))
+        verdict, error = await check_scope(self.d.model, self.d.pack, content)
+        if verdict is None:
+            return {
+                "trajectory": self._event(
+                    state, "scope check", "check failed; reviewing anyway", error or ""
+                )
+            }
+        update: dict = {
+            "trajectory": self._event(
+                state, "scope check", verdict.verdict.replace("_", " ").lower(), verdict.reason
+            )
+        }
+        if verdict.verdict == "OUT_OF_SCOPE":
+            update |= {"unsupported_reason": verdict.reason, **_EMPTY_RUN}
+        return update
+
+    def after_scope(self, state: ReviewState) -> str:
+        return "decide" if state.get("unsupported_reason") else "intake"
+
     # ======================================================================== intake
 
     async def intake(self, state: ReviewState) -> dict:
@@ -383,48 +421,63 @@ class ReviewManager:
 
     # ======================================================================== plan
 
+    def _work_items(self, state: ReviewState) -> list[WorkItem]:
+        """Everything the next plan may address, each with a stable short ID."""
+        attempts = state.get("attempts", {})
+        current = self._current(state)
+        items: list[WorkItem] = []
+
+        def add(kind, rule_id, subject_id=None, tries=0, note=""):
+            work_id = f"W{len(items) + 1}"
+            items.append(WorkItem(work_id=work_id, kind=kind, rule_id=rule_id,
+                                  subject_id=subject_id, attempts=tries, note=note))  # fmt: skip
+
+        for r, s in self._outstanding(state):
+            add("PAIR", r, s, attempts.get(pair_key(r, s), 0), self._last_problem(state, (r, s)))
+        for r in self._open(state):
+            add("OPEN", r, None, attempts.get(f"{r}|*", 0))
+        for r, s in self._unknowns(state):
+            note = "requested: " + ("; ".join(current[(r, s)].requested_evidence) or "nothing")
+            add("UNKNOWN", r, s, attempts.get(pair_key(r, s), 0), note)
+        for r in self._manifest_closed(state):
+            add("CLOSED", r)
+        return items
+
     async def plan(self, state: ReviewState) -> dict:
         round_ = state["round"] + 1
         state = {**state, "round": round_}
-        outstanding, open_rules, unknowns = (
-            self._outstanding(state),
-            self._open(state),
-            self._unknowns(state),
-        )
-        if not (outstanding or open_rules or unknowns):
+        items = self._work_items(state)
+        if not any(i.kind != "CLOSED" for i in items):
             return {
                 "round": round_,
                 "queue": [],
                 "trajectory": self._event(state, MANAGER, "nothing left to investigate"),
             }
-        attempts = state.get("attempts", {})
-        current = self._current(state)
         message = supervisor.render_input(
             pack=self.d.pack,
             round_=round_,
             manifest=state.get("manifest", []),
-            outstanding=[
-                (r, s, attempts.get(pair_key(r, s), 0), self._last_problem(state, (r, s)))
-                for r, s in outstanding
-            ],
-            open_rules=[(r, attempts.get(f"{r}|*", 0)) for r in open_rules],
-            unknowns=[
-                (r, s, attempts.get(pair_key(r, s), 0), current[(r, s)].requested_evidence)
-                for r, s in unknowns
-            ],
-            closed_rules=self._manifest_closed(state),
+            items=items,
             max_attempts=self.d.max_attempts,
             reviewer_note=state.get("reviewer_note"),
         )
-        proposal, error = await supervisor.plan(self.d.model, message)
-        queue, problems = self._build_queue(
-            round_, proposal, outstanding, open_rules, unknowns, self._manifest_closed(state)
-        )
+        proposal, error, repaired = await supervisor.plan(self.d.model, message)
+        queue, problems, stats = self._build_queue(round_, proposal, items)
+        stats = stats.model_copy(update={"repaired": repaired, "failed": proposal is None})
+        detail = error or (proposal.rationale if proposal else "")
+        if repaired and proposal is not None:
+            detail = f"(output repaired) {detail}"
         trajectory = self._event(
-            state,
-            "supervisor",
-            "planned" if proposal else "planning failed",
-            error or (proposal.rationale if proposal else ""),
+            state, "supervisor", "planned" if proposal else "planning failed", detail
+        )
+        trajectory.append(
+            TrajectoryEvent(
+                round=round_,
+                actor=MANAGER,
+                action="checked plan coverage",
+                detail=f"plan covered {stats.planned}/{stats.required} required items; "
+                f"{stats.backfilled} backfilled; {stats.invalid_ids} invalid IDs",
+            )
         )
         for p in problems:
             trajectory.append(
@@ -441,77 +494,69 @@ class ReviewManager:
                     round=round_, actor=MANAGER, action=f"queued {task.task_id}", detail=pairs
                 )
             )
-        return {"round": round_, "queue": queue, "trajectory": trajectory}
+        return {
+            "round": round_,
+            "queue": queue,
+            "trajectory": trajectory,
+            "planning": [*state.get("planning", []), stats],
+        }
 
-    def _build_queue(self, round_, proposal, outstanding, open_rules, unknowns, closed):
-        """Validated plan tasks plus default tasks for uncovered required work."""
+    def _build_queue(self, round_, proposal, items):
+        """Tasks from the plan's work IDs, plus default tasks for required items it missed.
+
+        Each plan task's items are grouped by the capability of their rule, so a task that
+        mixes specialists is split rather than rejected."""
         pack = self.d.pack
-        work = set(outstanding) | set(unknowns)
-        openable = set(open_rules) | set(closed)
-        taken_pairs: set[Pair] = set()
-        taken_open: set[str] = set()
+        by_id = {i.work_id: i for i in items}
+        taken: set[str] = set()
         queue: list[tuple[InvestigationTask, list[Obligation] | None]] = []
         problems: list[str] = []
+        invalid = 0
 
-        def add(capability, pairs: list[Pair], opens: list[str], question: str) -> None:
-            if pairs:
-                task = self._task(
-                    round_,
-                    len(queue) + 1,
-                    capability,
-                    [r for r, _ in pairs],
-                    [s for _, s in pairs],
-                    question,
-                )
-                queue.append((task, [Obligation(rule_id=r, subject_id=s) for r, s in pairs]))
-                taken_pairs.update(pairs)
-            if opens:
-                queue.append(
-                    (self._task(round_, len(queue) + 1, capability, opens, [], question), None)
-                )
-                taken_open.update(opens)
+        def add(group: list[WorkItem], question: str) -> None:
+            by_cap: dict[str, list[WorkItem]] = defaultdict(list)
+            for item in group:
+                by_cap[pack.rules[item.rule_id].capability].append(item)
+            for cap, cap_items in sorted(by_cap.items()):
+                pairs = [(i.rule_id, i.subject_id) for i in cap_items if i.subject_id]
+                opens = [i.rule_id for i in cap_items if not i.subject_id]
+                if pairs:
+                    task = self._task(
+                        round_, len(queue) + 1, cap, [r for r, _ in pairs],
+                        [s for _, s in pairs], question,
+                    )  # fmt: skip
+                    queue.append((task, [Obligation(rule_id=r, subject_id=s) for r, s in pairs]))
+                if opens:
+                    queue.append(
+                        (self._task(round_, len(queue) + 1, cap, opens, [], question), None)
+                    )
+            taken.update(i.work_id for i in group)
 
         for planned in proposal.tasks if proposal else []:
-            cap = planned.capability
-            if cap not in pack.capabilities:
-                problems.append(f"dropped task for unknown capability {cap!r}")
-                continue
-            if bad := [
-                r
-                for r in planned.rule_ids
-                if r not in pack.rules or pack.rules[r].capability != cap
-            ]:
-                problems.append(f"ignored rules {bad} not served by {cap}")
-            rules = [
-                r for r in planned.rule_ids if r in pack.rules and pack.rules[r].capability == cap
-            ]
-            opens = [r for r in rules if r in openable and r not in taken_open]
-            pairs = [
-                (r, s)
-                for r in rules
-                if r not in openable
-                for s in (planned.subject_ids or [s for rr, s in sorted(work) if rr == r])
-                if (r, s) in work and (r, s) not in taken_pairs
-            ]
-            add(cap, pairs, opens, planned.question)
+            unknown = [w for w in planned.work_ids if w not in by_id]
+            if unknown:
+                invalid += len(unknown)
+                problems.append(f"ignored unknown work IDs {unknown}")
+            group = [by_id[w] for w in dict.fromkeys(planned.work_ids) if w in by_id]
+            add([i for i in group if i.work_id not in taken], planned.question)
 
-        by_cap_pairs: dict[str, list[Pair]] = defaultdict(list)
-        for p in outstanding:
-            if p not in taken_pairs:
-                by_cap_pairs[pack.rules[p[0]].capability].append(p)
-        by_cap_open: dict[str, list[str]] = defaultdict(list)
-        for r in open_rules:
-            if r not in taken_open:
-                by_cap_open[pack.rules[r].capability].append(r)
-        for cap in sorted(set(by_cap_pairs) | set(by_cap_open)):
-            problems.append(f"added default task for {cap}: work the plan did not cover")
-            add(
-                cap,
-                by_cap_pairs.get(cap, []),
-                by_cap_open.get(cap, []),
-                DEFAULT_QUESTION,
-            )
-        return queue, problems
+        required = [i for i in items if i.kind in REQUIRED_KINDS]
+        missed = [i for i in required if i.work_id not in taken]
+        if missed:
+            problems.append(f"added default tasks for {len(missed)} required items the plan missed")
+            add(missed, DEFAULT_QUESTION)
+        stats = PlanStats(
+            round=round_,
+            required=len(required),
+            planned=len(required) - len(missed),
+            backfilled=len(missed),
+            followups=sum(i.kind == "UNKNOWN" and i.work_id in taken for i in items),
+            reopened=sum(i.kind == "CLOSED" and i.work_id in taken for i in items),
+            invalid_ids=invalid,
+            repaired=False,
+            failed=False,
+        )
+        return queue, problems, stats
 
     def after_plan(self, state: ReviewState) -> str:
         return "dispatch" if state.get("queue") else "decide"
@@ -807,6 +852,7 @@ class ReviewManager:
             state["obligations"],
             list(current.values()),
             halted_reason=halted,
+            unsupported_reason=state.get("unsupported_reason"),
             precedents=state.get("precedents", []),
         )
         trajectory = self._event(
@@ -822,13 +868,15 @@ class ReviewManager:
 def build_graph(deps: ReviewDeps):
     m = ReviewManager(deps)
     g = StateGraph(ReviewState)
+    g.add_node("scope", m.scope)
     g.add_node("intake", m.intake)
     g.add_node("plan", m.plan)
     g.add_node("dispatch", m.dispatch)
     g.add_node("adjudicate", m.adjudicate)
     g.add_node("recall", m.recall)
     g.add_node("decide", m.decide)
-    g.add_edge(START, "intake")
+    g.add_edge(START, "scope")
+    g.add_conditional_edges("scope", m.after_scope, ["intake", "decide"])
     g.add_edge("intake", "plan")
     # every path to decide goes through recall, so no case is decided without a search
     g.add_conditional_edges("plan", m.after_plan, {"dispatch": "dispatch", "decide": "recall"})

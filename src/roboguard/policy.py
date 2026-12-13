@@ -24,6 +24,7 @@ REQUIRED_METADATA = ("policy_id", "version", "status", "rule_count", "profile")
 TIER_SECTION_SUFFIX = "Tiers and actions"
 # Level-2 headings (with subsections) given to every specialist; names from the guide.
 SHARED_SECTION_KEYWORDS = ("terminology", "profile")
+SCOPE_SECTION_KEYWORD = "scope"  # the guide's required "Purpose and scope" section
 
 # Tier-table columns, located by (case-insensitive) header text.
 _TIER_COLUMNS = {
@@ -97,6 +98,19 @@ class PolicyPack:
         for level, heading in self.outline:
             if level == 2:
                 include = any(k in heading.lower() for k in SHARED_SECTION_KEYWORDS)
+            if include:
+                parts.append(f"{'#' * level} {heading}\n\n{self.sections[heading]}")
+        return "\n\n".join(parts)
+
+    def scope_definition(self) -> str:
+        """The pack's purpose-and-scope section (the authoring guide requires one), used to
+        decide whether a submission is the kind of deployment this policy governs."""
+        parts, include = [], False
+        for level, heading in self.outline:
+            if level == 2:
+                include = SCOPE_SECTION_KEYWORD in heading.lower()
+                if parts and not include:
+                    break
             if include:
                 parts.append(f"{'#' * level} {heading}\n\n{self.sections[heading]}")
         return "\n\n".join(parts)

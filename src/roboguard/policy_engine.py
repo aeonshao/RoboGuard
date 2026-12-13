@@ -50,6 +50,7 @@ def decide(
     findings: Iterable[Finding],
     *,
     halted_reason: str | None = None,
+    unsupported_reason: str | None = None,
     precedents: Iterable[PrecedentMatch] = (),
     decision_id: str | None = None,
     now: datetime | None = None,
@@ -59,6 +60,8 @@ def decide(
     obligations:   every (rule, subject) the workflow registered; each needs a finding.
     findings:      at most one current finding per (rule, subject).
     halted_reason: set when the workflow stopped early (budget, error); forces INCOMPLETE.
+    unsupported_reason: set when the scope check found the case outside the policy's scope;
+                   forces UNSUPPORTED with manual referral.
     precedents:    similar past decisions; a disagreeing reviewer decision requires review.
     """
     _check_pins(pack, context)
@@ -77,7 +80,10 @@ def decide(
     statuses = {o.status for o in outcomes.values()}
 
     reasons: list[str] = []
-    if halted_reason or RuleStatus.PENDING in statuses:
+    if unsupported_reason:
+        assessment, action = Assessment.UNSUPPORTED, REFER_MANUAL_ASSESSMENT
+        reasons.append(f"outside the policy's scope: {unsupported_reason}")
+    elif halted_reason or RuleStatus.PENDING in statuses:
         assessment, action = Assessment.INCOMPLETE, REFER_MANUAL_ASSESSMENT
         pending = [o.rule_id for o in outcomes.values() if o.status is RuleStatus.PENDING]
         detail = halted_reason or f"pending rules {', '.join(pending)}"

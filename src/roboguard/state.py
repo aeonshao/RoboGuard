@@ -75,6 +75,26 @@ class Conflict(_Frozen):
     facts: tuple[str, ...] = ()
 
 
+class PlanStats(_Frozen):
+    """How well one Supervisor plan covered the required work (for reliability tracking).
+
+    required:   PAIR and OPEN work items that had to be covered this round
+    planned:    required items the Supervisor's plan covered
+    backfilled: required items the manager had to add as default tasks
+    invalid_ids: work IDs in the plan that did not exist
+    """
+
+    round: int
+    required: int
+    planned: int
+    backfilled: int
+    followups: int
+    reopened: int
+    invalid_ids: int
+    repaired: bool
+    failed: bool
+
+
 class RerunSeed(_Frozen):
     """What a re-run starts from after a reviewer rejects a decision.
 
@@ -91,7 +111,9 @@ class RerunSeed(_Frozen):
 
 class ReviewState(TypedDict, total=False):
     seed: RerunSeed | None  # set only for a re-run after a reviewer rejection
+    planning: list[PlanStats]
     reviewer_note: str | None
+    unsupported_reason: str | None  # set when the scope check finds the case out of scope
     context: CaseContext
     catalog: list[Subject]
     manifest: list[RuleApplicability]

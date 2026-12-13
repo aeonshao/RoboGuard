@@ -14,7 +14,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel, Field
 
 from roboguard.contracts import CaseContext, Finding, Rule, Status
-from roboguard.llm import raise_if_configuration_error
+from roboguard.llm import structured_call
 from roboguard.schemas import MAX_RATIONALE_CHARS
 from roboguard.specialists import render_rule
 from roboguard.state import Conflict
@@ -122,15 +122,11 @@ async def adjudicate(
     involved = [findings[conflict.finding_id]] + [
         findings[i] for i in conflict.related_finding_ids if i in findings
     ]
-    try:
-        res = await model.with_structured_output(Resolution).ainvoke(
-            [SystemMessage(SYSTEM), HumanMessage(_render(conflict, rule, involved))]
-        )
-    except Exception as e:
-        raise_if_configuration_error(e)
-        return _fallback(conflict, context, f"{type(e).__name__}: {e}")
-    if not isinstance(res, Resolution):
-        return _fallback(conflict, context, "no structured resolution")
+    res, error, _ = await structured_call(
+        model, Resolution, [SystemMessage(SYSTEM), HumanMessage(_render(conflict, rule, involved))]
+    )
+    if res is None:
+        return _fallback(conflict, context, error or "no structured resolution")
 
     status = Status(res.status)
     by_id = {f.finding_id: f for f in involved}

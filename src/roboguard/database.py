@@ -159,6 +159,17 @@ class PrecedentRow(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
+class PlanRoundRow(Base):
+    """How well each Supervisor plan covered the required work (reliability tracking)."""
+
+    __tablename__ = "plan_rounds"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    review_id: Mapped[str] = mapped_column(ForeignKey("reviews.id"), index=True)
+    round: Mapped[int] = mapped_column(Integer)
+    stats: Mapped[dict] = mapped_column(JSON)
+
+
 class CaseActionRow(Base):
     """The case status change a decision caused. Applied automatically when the decision
     needs no human review; otherwise only after a reviewer approves the exact decision."""
@@ -296,6 +307,7 @@ class ReviewDetail(BaseModel):
     trajectory: list[dict[str, Any]]
     tasks: list[dict[str, Any]]
     review_task: dict[str, Any] | None
+    planning: list[dict[str, Any]] = []  # one PlanStats per Supervisor round
     applied_action: dict[str, Any] | None = None
     override: dict[str, Any] | None = None  # this review was rejected
     rerun_of: dict[str, Any] | None = None  # this review re-ran a rejected one
@@ -374,6 +386,10 @@ class ReviewRepository:
             s.add_all(
                 TaskRow(review_id=review_id, seq=i, record=t.model_dump(mode="json"))
                 for i, t in enumerate(state["tasks"])
+            )
+            s.add_all(
+                PlanRoundRow(review_id=review_id, round=p.round, stats=p.model_dump(mode="json"))
+                for p in state.get("planning", [])
             )
             s.add_all(
                 TrajectoryRow(
@@ -700,6 +716,14 @@ class ReviewRepository:
                 select(OverrideRow).where(OverrideRow.rerun_review_id == review_id)
             ).first()
             workflow = self._workflow(s, [review_id]).get(review_id)
+            planning = [
+                p.stats
+                for p in s.scalars(
+                    select(PlanRoundRow)
+                    .where(PlanRoundRow.review_id == review_id)
+                    .order_by(PlanRoundRow.round)
+                )
+            ]
             return ReviewDetail(
                 summary=ReviewSummary.model_validate(row).model_copy(update={"workflow": workflow}),
                 policy=f"{row.policy_id} {row.policy_version}",
@@ -719,6 +743,7 @@ class ReviewRepository:
                     for t in trajectory
                 ],
                 tasks=[t.record for t in tasks],
+                planning=planning,
                 review_task=(
                     {
                         "status": review_task.status,

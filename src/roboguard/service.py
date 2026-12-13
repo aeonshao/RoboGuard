@@ -72,6 +72,7 @@ class ActionService:
             state["obligations"],
             current_findings(state),
             halted_reason=state.get("halted_reason"),
+            unsupported_reason=state.get("unsupported_reason"),
             precedents=state.get("precedents", []),
             decision_id=proposed.decision_id,
             now=proposed.created_at,
