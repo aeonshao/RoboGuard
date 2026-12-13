@@ -4,6 +4,10 @@ Architecture placement: "Policy Engine (deterministic)". Called by the Workflow 
 at finalization and again by the Action Service before any consequential action; both
 calls must yield the same digest. No model output can override its result.
 
+Past decisions retrieved for the case (precedents) are an input too. A reviewer precedent
+whose outcome differs from the computed one adds a reason for human review. Precedents
+never change the assessment, tier or action.
+
 Inputs are assumed to have passed the Finding validator. Violations of that contract
 (duplicate or unregistered subjects, mismatched pins) raise EngineError instead of
 being guessed around.
@@ -24,6 +28,7 @@ from roboguard.contracts import (
     DecisionProposal,
     Finding,
     Obligation,
+    PrecedentMatch,
     Rule,
     RuleOutcome,
     RuleStatus,
@@ -31,6 +36,7 @@ from roboguard.contracts import (
     UnresolvedQuestion,
 )
 from roboguard.policy import PolicyPack
+from roboguard.precedents import disagreement_reasons
 
 
 class EngineError(ValueError):
@@ -44,6 +50,7 @@ def decide(
     findings: Iterable[Finding],
     *,
     halted_reason: str | None = None,
+    precedents: Iterable[PrecedentMatch] = (),
     decision_id: str | None = None,
     now: datetime | None = None,
 ) -> DecisionProposal:
@@ -52,6 +59,7 @@ def decide(
     obligations:   every (rule, subject) the workflow registered; each needs a finding.
     findings:      at most one current finding per (rule, subject).
     halted_reason: set when the workflow stopped early (budget, error); forces INCOMPLETE.
+    precedents:    similar past decisions; a disagreeing reviewer decision requires review.
     """
     _check_pins(pack, context)
     expected = _group_obligations(pack, obligations)
@@ -87,6 +95,10 @@ def decide(
     if highest and highest.approval_required:
         reasons.append(f"tier {highest.tier_id} action {highest.action_id} requires approval")
 
+    precedents = tuple(precedents)
+    failed_rules = [o.rule_id for o in outcomes.values() if o.status is RuleStatus.FAIL]
+    reasons += disagreement_reasons(precedents, highest.tier_id if highest else None, failed_rules)
+
     return DecisionProposal(
         decision_id=decision_id or uuid.uuid4().hex,
         created_at=now or datetime.now(UTC),
@@ -98,6 +110,7 @@ def decide(
         requires_human_review=bool(reasons),
         review_reasons=tuple(reasons),
         unresolved_questions=questions,
+        precedents_used=precedents,
     )
 
 

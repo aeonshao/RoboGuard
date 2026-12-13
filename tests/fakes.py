@@ -1,11 +1,13 @@
-"""Role-aware fake chat model for orchestration tests.
+"""Fakes for orchestration tests: a role-aware chat model and an offline embeddings model.
 
-Reads each prompt's role header and answers like that role, so the full review graph runs
-deterministically with everything except the LLM real.
+The chat model reads each prompt's role header and answers like that role, so the full
+review graph runs deterministically with everything except the LLM real.
 """
 
 import re
+import zlib
 
+from langchain_core.embeddings import Embeddings
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
@@ -90,3 +92,26 @@ class FakeReviewModel(BaseChatModel):
             "justification": "fake",
             "evidence": [{"artifact": "submission", "pointer": "/content"}],
         }
+
+
+class WordCountEmbeddings(Embeddings):
+    """Offline stand-in for an embeddings model: counts words into fixed buckets.
+
+    Texts that share words get similar vectors, which is all the precedent tests need.
+    `fail` makes every call raise, to test a search that breaks.
+    """
+
+    def __init__(self, dimensions: int = 256, fail: bool = False) -> None:
+        self.dimensions = dimensions
+        self.fail = fail
+
+    def embed_query(self, text: str) -> list[float]:
+        if self.fail:
+            raise ConnectionError("embeddings service unreachable")
+        vector = [0.0] * self.dimensions
+        for word in re.findall(r"[a-z0-9.]+", text.lower()):
+            vector[zlib.crc32(word.encode()) % self.dimensions] += 1.0
+        return vector
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        return [self.embed_query(t) for t in texts]

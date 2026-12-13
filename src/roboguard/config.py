@@ -110,3 +110,18 @@ OLLAMA_REASONING = {"true": True, "false": False}.get(
 MAX_CONCURRENCY = int(
     os.environ.get("ROBOGUARD_MAX_CONCURRENCY", "1" if LLM_MODEL.startswith("ollama:") else "4")
 )
+
+# ============================================================================ precedents
+
+# Embeddings model for precedent search, "<provider>:<model>" as accepted by LangChain's
+# init_embeddings. Follows the chat provider, so a deployment needs only one key.
+EMBEDDING_MODEL = (
+    "ollama:nomic-embed-text"
+    if LLM_MODEL.startswith("ollama:")
+    else "google_genai:gemini-embedding-001"
+)
+# How many past decisions to retrieve per case, and the lowest cosine similarity that
+# counts as "similar facts". Descriptions share one template, so unrelated cases still
+# score fairly high; check the cutoff against real scores when the embedding model changes.
+PRECEDENT_TOP_K = 3
+PRECEDENT_MIN_SIMILARITY = 0.85
