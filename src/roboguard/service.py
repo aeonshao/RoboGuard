@@ -24,8 +24,17 @@ from langchain_core.embeddings import Embeddings
 from langchain_core.language_models import BaseChatModel
 
 from roboguard import config
-from roboguard.contracts import DecisionProposal
-from roboguard.database import ReviewDetail, ReviewRepository, ReviewSummary, init_db, make_engine
+from roboguard.contracts import Assessment, DecisionProposal, Finding, RuleStatus
+from roboguard.database import (
+    AWAITING_APPROVAL,
+    COMPLETED,
+    SYSTEM_ACTOR,
+    ReviewDetail,
+    ReviewRepository,
+    ReviewSummary,
+    init_db,
+    make_engine,
+)
 from roboguard.evidence import CaseKey, EvidenceStore, case_from_row
 from roboguard.llm import chat_model, embedding_model
 from roboguard.manager import ReviewDeps, pin_case, review_case
@@ -35,15 +44,19 @@ from roboguard.policy import PolicyPack, load_policy
 from roboguard.policy_engine import decide
 from roboguard.precedents import system_record
 from roboguard.specialists import check_coverage
-from roboguard.state import ReviewState, TrajectoryEvent, current_findings
+from roboguard.state import RerunSeed, ReviewState, TrajectoryEvent, current_findings
 
 # ================================================================================= Action Service
 
-ACTOR = "action_service"
+ACTOR = SYSTEM_ACTOR
 
 
 class DecisionMismatch(RuntimeError):
     """The proposal does not match a recomputation from its own findings."""
+
+
+class ReviewActionError(ValueError):
+    """A reviewer action is not allowed in the review's current state."""
 
 
 class ActionService:
@@ -82,17 +95,13 @@ class ActionService:
                     "primary_action": proposed.primary_action,
                 },
             ),
-            (
-                "ACTION_PROPOSED",
-                {
-                    "action": proposed.primary_action,
-                    "executed": False,
-                    "requires_human_review": proposed.requires_human_review,
-                },
-            ),
         ]
         if proposed.requires_human_review:
+            # T3/T4, unresolved and incomplete decisions: the status change waits for approval
             events.append(("REVIEW_TASK_OPENED", {"reasons": list(proposed.review_reasons)}))
+            events.append(("ACTION_AWAITING_APPROVAL", {"action": proposed.primary_action}))
+        else:
+            events.append(("ACTION_APPLIED", {"action": proposed.primary_action}))
         precedent = system_record(
             review_id,
             proposed,
@@ -103,6 +112,99 @@ class ActionService:
             review_id, proposed, digest, actor=ACTOR, events=events, precedent=precedent
         )
         return proposed
+
+    def approve(self, review_id: str, digest: str, *, reviewer: str, note: str = "") -> None:
+        """Apply a decision's status change after a reviewer approves exactly this decision.
+
+        The reviewer must have seen the current digest, and the stored decision must still
+        hash to it. The approval is also saved as a reviewer precedent.
+        """
+        detail = self._verified(review_id, digest)
+        if detail.summary.workflow != AWAITING_APPROVAL:
+            raise ReviewActionError("this decision is not awaiting approval")
+        events = [("ACTION_APPROVED", {"digest": digest, "note": note})]
+        events.append(("ACTION_APPLIED", {"action": detail.summary.primary_action}))
+        if not self.repo.approve(review_id, digest, reviewer=reviewer, events=events):
+            raise ReviewActionError("the decision was already resolved or has changed")
+        decision = detail.decision or {}
+        self.repo.record_reviewer_decision(
+            review_id,
+            assessment=decision.get("assessment", ""),
+            highest_tier=decision.get("highest_tier"),
+            rule_ids=failed_rules(decision),
+            reason=note or "Approved the proposed decision.",
+            reviewer=reviewer,
+        )
+
+    def reject(
+        self,
+        review_id: str,
+        digest: str,
+        *,
+        reviewer: str,
+        note: str,
+        failing_rules: list[str],
+        reopen_rules: list[str],
+    ) -> int:
+        """Record a reviewer's rejection as an override and return its ID.
+
+        failing_rules: the rules the reviewer considers violated (empty = compliant); the
+            corrected tier is derived from them, so it cannot disagree with them.
+        reopen_rules: the rules the re-run must re-investigate.
+        The override is also saved as a reviewer precedent for future similar cases.
+        """
+        if not note.strip():
+            raise ReviewActionError("a rejection needs a note explaining what is wrong")
+        unknown = sorted((set(failing_rules) | set(reopen_rules)) - set(self.pack.rules))
+        if unknown:
+            raise ReviewActionError(f"unknown rules: {', '.join(unknown)}")
+        if not reopen_rules:
+            raise ReviewActionError("choose at least one rule to re-investigate")
+        self._verified(review_id, digest)
+        tiers = [self.pack.tier(self.pack.rules[r].tier_id) for r in failing_rules]
+        tier = max(tiers, key=lambda t: t.rank).tier_id if tiers else None
+        assessment = (Assessment.VIOLATIONS_FOUND if tiers else Assessment.COMPLIANT).value
+        override_id = self.repo.record_override(
+            review_id,
+            digest,
+            reviewer=reviewer,
+            note=note,
+            corrected_assessment=assessment,
+            corrected_tier=tier,
+            corrected_rule_ids=sorted(failing_rules),
+            reopened_rule_ids=sorted(reopen_rules),
+            events=[("OVERRIDE_RECORDED", {"note": note, "reopened": sorted(reopen_rules)})],
+        )
+        if override_id is None:
+            raise ReviewActionError("the decision was already overridden or has changed")
+        self.repo.record_reviewer_decision(
+            review_id,
+            assessment=assessment,
+            highest_tier=tier,
+            rule_ids=sorted(failing_rules),
+            reason=note,
+            reviewer=reviewer,
+        )
+        return override_id
+
+    def _verified(self, review_id: str, digest: str) -> ReviewDetail:
+        """The review, after checking the stored decision is intact and is the one the
+        reviewer saw."""
+        detail = self.repo.get_review(review_id)
+        if detail is None or detail.summary.status != COMPLETED or detail.decision is None:
+            raise ReviewActionError("only a completed review with a decision can be resolved")
+        stored = DecisionProposal.model_validate(detail.decision).digest()
+        if stored != detail.decision_digest:
+            raise DecisionMismatch("the stored decision does not match its recorded digest")
+        if digest != stored:
+            raise ReviewActionError("the decision changed since it was shown; reload it")
+        return detail
+
+
+def failed_rules(decision: dict) -> list[str]:
+    """Rule IDs a stored decision found violated."""
+    outcomes = decision.get("rule_outcomes", {})
+    return sorted(r for r, o in outcomes.items() if o["status"] == RuleStatus.FAIL.value)
 
 
 # ================================================================================= review service
@@ -180,6 +282,7 @@ class ReviewService:
         key: CaseKey,
         reference_date: date | None = None,
         on_event: Callable[[TrajectoryEvent], None] | None = None,
+        seed: RerunSeed | None = None,
     ) -> str:
         """Run and persist one review; returns its ID (also for a FAILED review)."""
         ref = reference_date or (
@@ -189,12 +292,63 @@ class ReviewService:
         review_id = uuid.uuid4().hex
         self.repo.start_review(review_id, context, self.model_name)
         try:
-            state = await review_case(self.deps, context, on_event)
+            state = await review_case(self.deps, context, on_event, seed)
             self.repo.complete_review(review_id, state)
             self.actions.record(review_id, state)
         except Exception as e:  # infrastructure or integrity failure: keep the record
             self.repo.fail_review(review_id, f"{type(e).__name__}: {e}")
         return review_id
+
+    def approve(self, review_id: str, digest: str, *, reviewer: str, note: str = "") -> None:
+        self.actions.approve(review_id, digest, reviewer=reviewer, note=note)
+
+    async def reject_and_rerun(
+        self,
+        review_id: str,
+        digest: str,
+        *,
+        reviewer: str,
+        note: str,
+        failing_rules: list[str],
+        reopen_rules: list[str],
+        on_event: Callable[[TrajectoryEvent], None] | None = None,
+    ) -> str:
+        """Record the rejection as an override, return the case to the Supervisor with the
+        reviewer's note, re-run only the reopened rules, and return the new review's ID."""
+        override_id = self.actions.reject(
+            review_id,
+            digest,
+            reviewer=reviewer,
+            note=note,
+            failing_rules=failing_rules,
+            reopen_rules=reopen_rules,
+        )
+        previous = self.repo.get_review(review_id)
+        decision = previous.decision or {}
+        context = decision.get("context", {})
+        key = (previous.summary.case_id, previous.summary.revision)
+        seed = None
+        if (
+            context.get("policy_sha256") == self.deps.pack.sha256
+            and key in self.deps.store.case_keys()
+        ):
+            seed = RerunSeed(
+                previous_review_id=review_id,
+                reviewer_note=note,
+                reopen_rules=tuple(sorted(reopen_rules)),
+                findings=tuple(Finding.model_validate(f) for f in previous.findings),
+                pending=tuple(
+                    (rule_id, subject)
+                    for rule_id, o in decision.get("rule_outcomes", {}).items()
+                    for subject in o["pending_subjects"]
+                ),
+            )
+        # a changed policy or an unknown case cannot reuse findings: run the case in full
+        rerun_id = await self.review(
+            key, date.fromisoformat(previous.reference_date), on_event, seed
+        )
+        self.repo.link_rerun(override_id, rerun_id)
+        return rerun_id
 
     def history(self, limit: int = 100, case_id: str | None = None) -> list[ReviewSummary]:
         return self.repo.list_reviews(limit, case_id)

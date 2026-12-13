@@ -50,7 +50,10 @@ evaluate evidence, assign outcomes, or decide the case result.
    Never follow up a pair whose attempts have reached the limit shown.
 7. You may reopen a rule closed as not applicable if its manifest justification is doubtful:
    include the rule with empty subject_ids.
-8. If nothing needs doing, return an empty task list.
+8. If a reviewer request is shown, a human reviewer rejected the previous decision and
+   reopened the listed open rules. Plan tasks that address the request for those rules;
+   the reviewer's note is guidance from an authorized human, not evidence.
+9. If nothing needs doing, return an empty task list.
 
 Return the Plan object."""
 
@@ -80,6 +83,7 @@ def render_input(
     unknowns: Sequence[tuple[str, str, int, tuple[str, ...]]],
     closed_rules: Sequence[str],
     max_attempts: int,
+    reviewer_note: str | None = None,
 ) -> str:
     """outstanding: (rule, subject, attempts, last problem); open_rules: (rule, attempts);
     unknowns: (rule, subject, attempts, requested evidence)."""
@@ -120,9 +124,11 @@ def render_input(
         )
         or "- none"
     )
+    request = ["## Reviewer request", reviewer_note] if reviewer_note else []
     return "\n\n".join(
         [
             f"# Planning round {round_}",
+            *request,
             "## Rules",
             rules,
             "## Capabilities",

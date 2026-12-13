@@ -56,7 +56,14 @@ from roboguard.specialists import (
     specialist_for,
     traits,
 )
-from roboguard.state import Conflict, ReviewState, TaskRecord, TrajectoryEvent, pair_key
+from roboguard.state import (
+    Conflict,
+    RerunSeed,
+    ReviewState,
+    TaskRecord,
+    TrajectoryEvent,
+    pair_key,
+)
 
 MANAGER = "workflow manager"
 DEFAULT_QUESTION = (
@@ -233,6 +240,8 @@ class ReviewManager:
     # ======================================================================== intake
 
     async def intake(self, state: ReviewState) -> dict:
+        if state.get("seed"):
+            return self._reopen(state, state["seed"])
         ctx, key, pack = state["context"], self._key(state), self.d.pack
         catalog = enumerate_subjects(self.d.store.content(key))
         spec = intake_specialist()
@@ -301,6 +310,51 @@ class ReviewManager:
             "decision": None,
         }
 
+    def _reopen(self, state: ReviewState, seed: RerunSeed) -> dict:
+        """Re-run after a reviewer rejection: keep findings for undisputed rules, reopen the
+        disputed ones (their specialist re-establishes subjects), and skip Intake."""
+        ctx, key = state["context"], self._key(state)
+        reopened = [r for r in seed.reopen_rules if r in self.d.pack.rules]
+        pins = (ctx.policy_id, ctx.policy_version, ctx.case_id, ctx.revision)
+        kept = [
+            f
+            for f in seed.findings
+            if f.rule_id not in reopened
+            and (f.policy_id, f.policy_version, f.case_id, f.revision) == pins
+        ]
+        registered = {(f.rule_id, f.subject_id) for f in kept}
+        registered |= {p for p in seed.pending if p[0] not in reopened}
+        trajectory = self._event(
+            state, "reviewer", "returned the case to the Supervisor", seed.reviewer_note
+        )
+        trajectory.append(
+            TrajectoryEvent(
+                round=0,
+                actor=MANAGER,
+                action="re-run after rejection",
+                detail=f"kept {len(kept)} findings from review {seed.previous_review_id}; "
+                f"reopened {', '.join(reopened) or 'no rules'}",
+            )
+        )
+        return {
+            "catalog": enumerate_subjects(self.d.store.content(key)),
+            "manifest": [],
+            "obligations": [Obligation(rule_id=r, subject_id=s) for r, s in sorted(registered)],
+            "open_rules": reopened,
+            "findings": {f.finding_id: f for f in kept},
+            "current": {pair_key(f.rule_id, f.subject_id): f.finding_id for f in kept},
+            "attempts": {pair_key(f.rule_id, f.subject_id): 1 for f in kept},
+            "queue": [],
+            "tasks": [],
+            "conflicts": [],
+            "seen_conflicts": [],
+            "round": 0,
+            "trajectory": trajectory,
+            "halted_reason": None,
+            "decision": None,
+            "reviewer_note": seed.reviewer_note,
+        }
+
     def _close_not_applicable(self, rule, entry, task, spec, ctx, key) -> Finding | str:
         """Intake N/A finding for a rule, or the reason the rule must stay open."""
         if traits(rule.capability).always_screen:
@@ -360,6 +414,7 @@ class ReviewManager:
             ],
             closed_rules=self._manifest_closed(state),
             max_attempts=self.d.max_attempts,
+            reviewer_note=state.get("reviewer_note"),
         )
         proposal, error = await supervisor.plan(self.d.model, message)
         queue, problems = self._build_queue(
@@ -538,6 +593,12 @@ class ReviewManager:
                 if pack.rules[p[0]].capability in prereqs or (pairs and p in pairs)
             ]
             notes = self._briefing(spec, pairs, key)
+            seed = state.get("seed")
+            if seed and set(task.rule_ids) & set(seed.reopen_rules):
+                question = (
+                    f"{task.question}\n\nA human reviewer returned this case: {seed.reviewer_note}"
+                )
+                task = task.model_copy(update={"question": question})
             async with semaphore:
                 run = await self._run(spec, task, ctx, catalog, obligations, prior, notes)
             return task, spec, obligations, run
@@ -782,14 +843,18 @@ async def review_case(
     deps: ReviewDeps,
     context: CaseContext,
     on_event: Callable[[TrajectoryEvent], None] | None = None,
+    seed: RerunSeed | None = None,
 ) -> ReviewState:
     """Run one complete review. Never raises for agent failures: they surface as UNKNOWN
     findings or an INCOMPLETE decision. `on_event` receives each trajectory event as soon
-    as the graph step that produced it finishes (for live progress)."""
+    as the graph step that produced it finishes (for live progress). `seed` makes this a
+    re-run after a reviewer rejection."""
     state: ReviewState = {}
     seen = 0
     async for state in build_graph(deps).astream(
-        {"context": context}, config={"recursion_limit": 100}, stream_mode="values"
+        {"context": context, "seed": seed},
+        config={"recursion_limit": 100},
+        stream_mode="values",
     ):
         events = state.get("trajectory", [])
         if on_event:

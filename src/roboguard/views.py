@@ -15,7 +15,13 @@ import streamlit as st
 
 from roboguard import config
 from roboguard.database import COMPLETED, FAILED, RUNNING, ReviewDetail
-from roboguard.service import UPLOAD_PREFIX, Runtime, UnsupportedSubmission
+from roboguard.service import (
+    UPLOAD_PREFIX,
+    DecisionMismatch,
+    ReviewActionError,
+    Runtime,
+    UnsupportedSubmission,
+)
 from roboguard.state import TrajectoryEvent
 
 ASSESSMENT_LABELS = {
@@ -25,6 +31,12 @@ ASSESSMENT_LABELS = {
     "INCOMPLETE": ("Incomplete", "gray"),
 }
 MAX_EVIDENCE_CHARS = 800
+WORKFLOW_LABELS = {
+    "AWAITING_APPROVAL": "Awaiting approval",
+    "APPLIED": "Applied",
+    "APPROVED": "Approved",
+    "REJECTED": "Rejected",
+}
 
 
 def _case_label(rt: Runtime, key: tuple[str, int]) -> str:
@@ -164,6 +176,7 @@ def history_page(rt: Runtime) -> None:
             "tier": r.highest_tier,
             "proposed action": r.primary_action,
             "human review": r.requires_human_review,
+            "workflow": WORKFLOW_LABELS.get(r.workflow, ""),
             "model": r.model,
         }
         for r in reviews
@@ -196,6 +209,10 @@ def result_view(rt: Runtime, review_id: str) -> None:
         return
 
     _headline(detail)
+    if rerun_id := _reviewer_panel(rt, detail):
+        st.divider()
+        result_view(rt, rerun_id)  # show the new decision instead of the rejected one
+        return
     tabs = st.tabs(
         [
             "Rules",
@@ -224,11 +241,11 @@ def _headline(detail: ReviewDetail) -> None:
     cols = st.columns(3)
     cols[0].metric("Highest confirmed tier", d.get("highest_tier") or "None")
     cols[1].metric("Proposed action", d.get("primary_action"))
-    cols[2].metric("Human review", "Required" if d.get("requires_human_review") else "Not required")
+    cols[2].metric("Status", WORKFLOW_LABELS.get(detail.summary.workflow, "—"))
     st.caption(
-        "The proposed action is recorded, not executed. Approving or rejecting it is handled "
-        "outside this alpha. RoboGuard performs documentary review only; it does not certify "
-        "safety or authorize deployment."
+        "Status changes for T3/T4, unresolved and incomplete decisions apply only after a "
+        "reviewer approves. Actions change the review status only; RoboGuard performs "
+        "documentary review and does not certify safety or authorize deployment."
     )
     if reasons := d.get("review_reasons"):
         st.text("Why review is required:\n" + "\n".join(f"- {r}" for r in reasons))
@@ -245,6 +262,113 @@ def _headline(detail: ReviewDetail) -> None:
             ],
             hide_index=True,
         )
+
+
+def _reviewer_panel(rt: Runtime, detail: ReviewDetail) -> str | None:
+    """Approve or reject the decision; returns the re-run's review ID after a rejection.
+    Reviewer text is shown back as plain text only."""
+    workflow = detail.summary.workflow
+    if detail.rerun_of:
+        r = detail.rerun_of
+        st.info(
+            f"Re-run of review {r['review_id']} after {r['reviewer']} rejected it, "
+            f"reopening {', '.join(r['reopened_rule_ids'])}. Reviewer note:"
+        )
+        st.text(r["note"])
+    if workflow == "APPROVED" and detail.applied_action:
+        st.success(f"Approved by {detail.applied_action['applied_by']}; status change applied.")
+    if workflow == "REJECTED" and detail.override:
+        o = detail.override
+        st.warning(f"Rejected by {o['reviewer']}. Corrected outcome: {o['corrected_assessment']}"
+                   f" (tier {o['corrected_tier'] or 'none'}). Note:")  # fmt: skip
+        st.text(o["note"])
+        if o["rerun_review_id"]:
+            st.caption(f"Re-run: review {o['rerun_review_id']} (newest entry in Review history).")
+    if workflow not in ("AWAITING_APPROVAL", "APPLIED"):
+        return None
+    if config.ACCESS_CODE is not None and not st.session_state.get("access_granted"):
+        st.caption("Enter the access code on the Review page to approve or reject decisions.")
+        return None
+
+    review_id, digest = detail.summary.id, detail.decision_digest
+    decision = detail.decision or {}
+    system_failing = [
+        r for r, o in decision.get("rule_outcomes", {}).items() if o["status"] == "FAIL"
+    ]
+    with st.expander("Reviewer decision", expanded=workflow == "AWAITING_APPROVAL"):
+        reviewer = st.text_input("Your name", key=f"reviewer-{review_id}")
+        approved = rejected = False
+        if workflow == "AWAITING_APPROVAL":
+            with st.form(f"approve-{review_id}"):
+                approval_note = st.text_input("Approval note (optional)")
+                approved = st.form_submit_button("Approve", type="primary")
+        with st.form(f"reject-{review_id}"):
+            st.write("Reject: say what is wrong, the rules that actually fail, and which rules to "
+                     "re-investigate. Other findings are kept.")  # fmt: skip
+            note = st.text_area("What is wrong (required)")
+            rules = list(rt.pack.rules)
+            failing = st.multiselect("Rules that actually fail", rules, default=system_failing)
+            reopen = st.multiselect(
+                "Rules to re-investigate (default: rules where you disagree)", rules
+            )
+            rejected = st.form_submit_button("Reject and re-run")
+    # Act outside the form and expander, so a re-run's result can render at top level.
+    if approved:
+        _approve(rt, review_id, digest, reviewer, approval_note)
+    if rejected:
+        reopen = reopen or sorted(set(failing) ^ set(system_failing))
+        return _reject(rt, review_id, digest, reviewer, note, failing, reopen)
+    return None
+
+
+def _approve(rt: Runtime, review_id: str, digest: str, reviewer: str, note: str) -> None:
+    if not reviewer.strip():
+        st.error("Enter your name.")
+        return
+    try:
+        rt.service.approve(review_id, digest, reviewer=reviewer.strip(), note=note)
+    except (ReviewActionError, DecisionMismatch) as e:
+        st.error(str(e))
+        return
+    st.success("Approved. The status change is applied.")
+
+
+def _reject(rt, review_id, digest, reviewer, note, failing, reopen) -> str | None:
+    if not reviewer.strip():
+        st.error("Enter your name.")
+        return None
+    if not rt.review_lock.acquire(blocking=False):
+        st.warning("Another review is running; try again when it finishes.")
+        return None
+    try:
+        with st.status("Re-running the reopened rules…", expanded=True) as status:
+
+            def show(event: TrajectoryEvent) -> None:
+                detail = f" | {event.detail[:200]}" if event.detail else ""
+                status.text(f"[round {event.round}] {event.actor}: {event.action}{detail}")
+
+            try:
+                new_id = asyncio.run(
+                    rt.service.reject_and_rerun(
+                        review_id,
+                        digest,
+                        reviewer=reviewer.strip(),
+                        note=note,
+                        failing_rules=failing,
+                        reopen_rules=reopen,
+                        on_event=show,
+                    )
+                )
+            except (ReviewActionError, DecisionMismatch) as e:
+                status.update(label="Rejection not recorded", state="error")
+                st.error(str(e))
+                return None
+            status.update(label="Re-run complete", state="complete")
+    finally:
+        rt.review_lock.release()
+    st.session_state["review_id"] = new_id
+    st.success("Rejection recorded. The new decision is shown below.")
+    return new_id
 
 
 def _rules(rt: Runtime, detail: ReviewDetail) -> None:

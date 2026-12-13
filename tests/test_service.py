@@ -3,6 +3,7 @@
 """
 
 import copy
+import dataclasses
 from datetime import date
 from pathlib import Path
 
@@ -10,12 +11,15 @@ import pytest
 import streamlit as st
 from conftest import MCP_SECRET
 from fakes import FakeReviewModel, WordCountEmbeddings
+from sqlalchemy import select
+from sqlalchemy.orm import Session
 from streamlit.testing.v1 import AppTest
 
 from roboguard import service as service_module
 from roboguard.database import (
     COMPLETED,
     FAILED,
+    PrecedentRow,
     ReviewRepository,
     init_db,
     make_engine,
@@ -29,10 +33,12 @@ from roboguard.runner import Budget
 from roboguard.service import (
     ActionService,
     DecisionMismatch,
+    ReviewActionError,
     ReviewService,
     UnsupportedSubmission,
     check_submission,
 )
+from roboguard.specialists import specialist_for
 
 # ======================================================================================== storage
 
@@ -99,10 +105,10 @@ async def test_review_is_persisted_and_retrievable(pack, store, base_url, repo):
         t["action"] for t in detail.trajectory
     ]  # live == stored
 
-    kinds = [e["kind"] for e in repo.events(review_id)]
-    assert kinds[:2] == ["DECISION_RECORDED", "ACTION_PROPOSED"]
-    proposed = repo.events(review_id)[1]["payload"]
-    assert proposed["executed"] is False  # alpha: actions are proposed, never executed
+    # the rule's tier needs no approval, so its status change applies at once
+    assert [e["kind"] for e in repo.events(review_id)] == ["DECISION_RECORDED", "ACTION_APPLIED"]
+    assert detail.summary.workflow == "APPLIED"
+    assert detail.applied_action["applied_by"] == "action_service"
 
 
 async def test_review_task_opened_only_when_review_required(pack, store, base_url, repo):
@@ -148,6 +154,90 @@ async def test_action_service_refuses_a_tampered_decision(pack, store, base_url,
     assert [e["kind"] for e in repo.events("r1")] == ["DECISION_REJECTED"]
     ActionService(repo, pack).record("r1", state)  # the genuine decision records fine
     assert repo.get_review("r1").summary.status == COMPLETED
+
+
+# ============================================================================ review workflow
+
+
+def _approval_rule(pack):
+    """A rule whose tier needs approval, read from the pack."""
+    return next(r for r in pack.rules.values() if pack.tier(r.tier_id).approval_required)
+
+
+async def test_high_tier_waits_for_approval_then_applies(pack, store, base_url, repo):
+    rule = _approval_rule(pack)
+    service = ReviewService(
+        make_deps(pack, store, base_url, statuses={rule.rule_id: "FAIL"}), repo, "fake"
+    )
+    review_id = await service.review(key_of(store, "case-001"), REF)
+    detail = service.detail(review_id)
+    assert detail.summary.workflow == "AWAITING_APPROVAL" and detail.applied_action is None
+
+    with pytest.raises(ReviewActionError, match="changed"):  # an outdated decision
+        service.approve(review_id, "0" * 64, reviewer="ana")
+    service.approve(review_id, detail.decision_digest, reviewer="ana", note="Agree.")
+    detail = service.detail(review_id)
+    assert detail.summary.workflow == "APPROVED"
+    assert detail.applied_action["applied_by"] == "ana"
+    with pytest.raises(ReviewActionError):  # approvals cannot repeat
+        service.approve(review_id, detail.decision_digest, reviewer="bo")
+    assert [e["kind"] for e in repo.events(review_id)][-2:] == ["ACTION_APPROVED", "ACTION_APPLIED"]
+    with Session(repo.engine) as s:
+        sources = s.scalars(select(PrecedentRow.source).where(PrecedentRow.review_id == review_id))
+        assert sorted(sources) == ["REVIEWER", "SYSTEM"]
+
+
+async def test_rejection_records_override_and_reruns_only_reopened_rules(
+    pack, store, base_url, repo
+):
+    rule = _approval_rule(pack)
+    deps = make_deps(pack, store, base_url, statuses={rule.rule_id: "FAIL"})
+    service = ReviewService(deps, repo, "fake")
+    review_id = await service.review(key_of(store, "case-001"), REF)
+    before = service.detail(review_id)
+
+    # The reviewer says the rule passes; the re-run's specialist now agrees.
+    service.deps = dataclasses.replace(deps, model=FakeReviewModel())
+    note = "The cited retest record resolves the fault."
+    rerun_id = await service.reject_and_rerun(
+        review_id,
+        before.decision_digest,
+        reviewer="ana",
+        note=note,
+        failing_rules=[],
+        reopen_rules=[rule.rule_id],
+    )
+    old, new = service.detail(review_id), service.detail(rerun_id)
+    assert old.summary.workflow == "REJECTED"
+    assert old.override["rerun_review_id"] == rerun_id
+    assert old.override["corrected_assessment"] == "COMPLIANT"
+    assert new.rerun_of["review_id"] == review_id
+
+    kept = {f["finding_id"] for f in before.findings if f["rule_id"] != rule.rule_id}
+    assert kept <= {f["finding_id"] for f in new.findings}  # undisputed findings reused
+    assert {t["specialist"] for t in new.tasks} == {specialist_for(rule.capability).name}
+    assert new.decision["rule_outcomes"][rule.rule_id]["status"] == "PASS"
+    assert new.summary.assessment == "COMPLIANT"
+    supervisor_prompts = [m for role, m in service.deps.model.prompts if role == "Case Supervisor"]
+    assert any(note in m for m in supervisor_prompts)
+    assert new.trajectory[0]["actor"] == "reviewer"
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "error"),
+    [
+        ({"note": " "}, "needs a note"),
+        ({"failing_rules": ["NOPE"]}, "unknown rules"),
+        ({"reopen_rules": []}, "at least one rule"),
+    ],
+)
+async def test_rejection_is_validated(pack, store, base_url, repo, kwargs, error):
+    service = ReviewService(make_deps(pack, store, base_url), repo, "fake")
+    review_id = await service.review(key_of(store, "case-001"), REF)
+    digest = service.detail(review_id).decision_digest
+    args = {"note": "n", "failing_rules": [], "reopen_rules": [next(iter(pack.rules))], **kwargs}
+    with pytest.raises(ReviewActionError, match=error):
+        service.actions.reject(review_id, digest, reviewer="ana", **args)
 
 
 # ============================================================================ submissions
@@ -262,8 +352,8 @@ def test_review_page_runs_a_case_and_shows_the_decision(ui):
     assert any("badge[Compliant]" in m.value for m in app.markdown)
     metrics = {m.label: m.value for m in app.metric}
     assert metrics["Proposed action"] == "RECORD_COMPLIANT"
-    assert metrics["Human review"] == "Not required"
-    assert any("not executed" in c.value for c in app.caption)
+    assert metrics["Status"] == "Applied"  # compliant: nothing waits for approval
+    assert any("only after a reviewer approves" in c.value for c in app.caption)
 
 
 def test_unsupported_paste_is_rejected(ui):
@@ -325,3 +415,30 @@ def test_deploy_mode_refuses_ephemeral_sqlite(monkeypatch, tmp_path):
         service_module.build_runtime(
             model=FakeReviewModel(), database_url=f"sqlite:///{tmp_path}/x.db"
         )
+
+
+def _labelled(widgets, label):
+    return next(w for w in widgets if w.label == label)
+
+
+def test_reviewer_can_reject_and_see_the_rerun(ui):
+    app, history = ui
+    app.run()
+    _button(app, "Run review").click().run()
+    assert "Applied" in {m.value for m in app.metric}  # compliant: applied at once
+
+    _labelled(app.text_input, "Your name").input("ana")
+    _labelled(app.text_area, "What is wrong (required)").input("The robot model is ambiguous.")
+    failing = _labelled(app.multiselect, "Rules that actually fail")
+    failing.set_value([failing.options[0]])
+    _button(app, "Reject and re-run").click().run()
+    assert not app.exception
+    assert any("Rejection recorded" in s.value for s in app.success)
+    assert any("Re-run of review" in i.value for i in app.info)
+
+    # The re-run found the rule passing, but the reviewer's override (a precedent for the
+    # same case) disagrees, so the new decision must wait for approval, not auto-apply.
+    assert any("reviewer" in t.value.lower() for t in app.text if "review is required" in t.value)
+    history.run()
+    workflows = [row["workflow"] for row in history.dataframe[0].value.to_dict("records")]
+    assert sorted(workflows) == ["Awaiting approval", "Rejected"]

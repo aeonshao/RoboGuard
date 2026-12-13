@@ -31,6 +31,7 @@ class FakeReviewModel(BaseChatModel):
     plan_tasks: list[dict] = Field(default_factory=list)
     resolution: dict | None = None
     calls: list[str] = Field(default_factory=list)
+    prompts: list[tuple[str, str]] = Field(default_factory=list)  # (role, task message)
 
     @property
     def _llm_type(self) -> str:
@@ -44,6 +45,7 @@ class FakeReviewModel(BaseChatModel):
         human = next(m.content for m in messages if isinstance(m, HumanMessage))
         role = re.search(r"# Role: (.+)", system).group(1)
         self.calls.append(role)
+        self.prompts.append((role, human))
         return ChatResult(generations=[ChatGeneration(message=self._answer(role, system, human))])
 
     @staticmethod

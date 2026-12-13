@@ -75,7 +75,23 @@ class Conflict(_Frozen):
     facts: tuple[str, ...] = ()
 
 
+class RerunSeed(_Frozen):
+    """What a re-run starts from after a reviewer rejects a decision.
+
+    Findings for rules the reviewer did not dispute are kept as they were; the disputed
+    rules are reopened, and the reviewer's note guides the Supervisor and specialists.
+    """
+
+    previous_review_id: str
+    reviewer_note: str
+    reopen_rules: tuple[str, ...]
+    findings: tuple[Finding, ...]
+    pending: tuple[tuple[str, str], ...] = ()  # (rule, subject) pairs still unresolved
+
+
 class ReviewState(TypedDict, total=False):
+    seed: RerunSeed | None  # set only for a re-run after a reviewer rejection
+    reviewer_note: str | None
     context: CaseContext
     catalog: list[Subject]
     manifest: list[RuleApplicability]

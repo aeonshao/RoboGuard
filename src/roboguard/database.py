@@ -27,6 +27,7 @@ from sqlalchemy import (
     event,
     select,
     text,
+    update,
 )
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
@@ -158,6 +159,39 @@ class PrecedentRow(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
+class CaseActionRow(Base):
+    """The case status change a decision caused. Applied automatically when the decision
+    needs no human review; otherwise only after a reviewer approves the exact decision."""
+
+    __tablename__ = "case_actions"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    review_id: Mapped[str] = mapped_column(ForeignKey("reviews.id"), unique=True)
+    action: Mapped[str] = mapped_column(String(64))
+    applied_by: Mapped[str] = mapped_column(String(64))  # action_service or a reviewer
+    decision_digest: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class OverrideRow(Base):
+    """A reviewer's rejection of a decision: their note, the outcome they consider correct,
+    the rules they reopened, and the re-run it started."""
+
+    __tablename__ = "overrides"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    review_id: Mapped[str] = mapped_column(ForeignKey("reviews.id"), unique=True)
+    reviewer: Mapped[str] = mapped_column(String(64))
+    note: Mapped[str] = mapped_column(Text)
+    corrected_assessment: Mapped[str] = mapped_column(String(32))
+    corrected_tier: Mapped[str | None] = mapped_column(String(16))
+    corrected_rule_ids: Mapped[list] = mapped_column(JSON)  # rules the reviewer says fail
+    reopened_rule_ids: Mapped[list] = mapped_column(JSON)
+    decision_digest: Mapped[str] = mapped_column(String(64))
+    rerun_review_id: Mapped[str | None] = mapped_column(String(32), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class AuditEventRow(Base):
     """Append-only ledger. Rows are inserted, never updated or deleted."""
 
@@ -212,6 +246,14 @@ def init_db(engine: Engine) -> None:
 # ===================================================================================== repository
 
 RUNNING, COMPLETED, FAILED = "RUNNING", "COMPLETED", "FAILED"
+# Review-workflow states of a completed review.
+AWAITING_APPROVAL, APPLIED, APPROVED, REJECTED = (
+    "AWAITING_APPROVAL",
+    "APPLIED",
+    "APPROVED",
+    "REJECTED",
+)
+SYSTEM_ACTOR = "action_service"  # applies status changes that need no approval
 
 
 def _now() -> datetime:
@@ -234,6 +276,7 @@ class ReviewSummary(BaseModel):
     highest_tier: str | None
     primary_action: str | None
     requires_human_review: bool | None
+    workflow: str | None = None  # AWAITING_APPROVAL | APPLIED | APPROVED | REJECTED
 
 
 class ReviewDetail(BaseModel):
@@ -253,6 +296,9 @@ class ReviewDetail(BaseModel):
     trajectory: list[dict[str, Any]]
     tasks: list[dict[str, Any]]
     review_task: dict[str, Any] | None
+    applied_action: dict[str, Any] | None = None
+    override: dict[str, Any] | None = None  # this review was rejected
+    rerun_of: dict[str, Any] | None = None  # this review re-ran a rejected one
 
 
 class ReviewRepository:
@@ -353,9 +399,9 @@ class ReviewRepository:
         events: list[tuple[str, dict]],
         precedent: PrecedentRecord | None = None,
     ) -> None:
-        """Atomically: complete the review with its decision, open a human review task if
-        the decision requires one, save the decision as a precedent, and append the given
-        audit events."""
+        """Atomically: complete the review with its decision; either open a human review
+        task (the decision requires one) or apply its status change at once; save the
+        decision as a precedent; append the given audit events."""
         with Session(self.engine) as s, s.begin():
             row = s.get(ReviewRow, review_id)
             row.status, row.finished_at = COMPLETED, _now()
@@ -375,9 +421,115 @@ class ReviewRepository:
                         created_at=_now(),
                     )
                 )
+            else:
+                s.add(self._action(review_id, decision.primary_action, actor, digest))
             if precedent is not None:
                 s.add(self._precedent_row(precedent))
             s.add_all(self._event(review_id, kind, actor, payload) for kind, payload in events)
+
+    def approve(
+        self, review_id: str, digest: str, *, reviewer: str, events: list[tuple[str, dict]]
+    ) -> bool:
+        """Approve an open review task for exactly this decision digest and apply its status
+        change. False if there is no open task for that digest (already resolved, or the
+        reviewer saw an outdated decision). The conditional update makes this race-free."""
+        with Session(self.engine) as s, s.begin():
+            changed = s.execute(
+                update(ReviewTaskRow)
+                .where(
+                    ReviewTaskRow.review_id == review_id,
+                    ReviewTaskRow.status == "OPEN",
+                    ReviewTaskRow.decision_digest == digest,
+                )
+                .values(status="APPROVED")
+            ).rowcount
+            if changed != 1:
+                return False
+            action = s.get(ReviewRow, review_id).primary_action
+            s.add(self._action(review_id, action, reviewer, digest))
+            s.add_all(self._event(review_id, kind, reviewer, p) for kind, p in events)
+        return True
+
+    def record_override(
+        self,
+        review_id: str,
+        digest: str,
+        *,
+        reviewer: str,
+        note: str,
+        corrected_assessment: str,
+        corrected_tier: str | None,
+        corrected_rule_ids: list[str],
+        reopened_rule_ids: list[str],
+        events: list[tuple[str, dict]],
+    ) -> int | None:
+        """Record a reviewer's rejection of the decision with this digest and close its open
+        review task. None if the review was already overridden or the digest is outdated."""
+        with Session(self.engine) as s, s.begin():
+            row = s.get(ReviewRow, review_id)
+            already = s.scalars(select(OverrideRow).where(OverrideRow.review_id == review_id))
+            if row is None or row.decision_digest != digest or already.first() is not None:
+                return None
+            s.execute(
+                update(ReviewTaskRow)
+                .where(ReviewTaskRow.review_id == review_id, ReviewTaskRow.status == "OPEN")
+                .values(status="REJECTED")
+            )
+            override = OverrideRow(
+                review_id=review_id,
+                reviewer=reviewer,
+                note=note,
+                corrected_assessment=corrected_assessment,
+                corrected_tier=corrected_tier,
+                corrected_rule_ids=corrected_rule_ids,
+                reopened_rule_ids=reopened_rule_ids,
+                decision_digest=digest,
+                created_at=_now(),
+            )
+            s.add(override)
+            s.add_all(self._event(review_id, kind, reviewer, p) for kind, p in events)
+            s.flush()
+            return override.id
+
+    def link_rerun(self, override_id: int, rerun_review_id: str) -> None:
+        with Session(self.engine) as s, s.begin():
+            s.get(OverrideRow, override_id).rerun_review_id = rerun_review_id
+
+    @staticmethod
+    def _action(review_id: str, action: str, applied_by: str, digest: str) -> CaseActionRow:
+        return CaseActionRow(
+            review_id=review_id,
+            action=action,
+            applied_by=applied_by,
+            decision_digest=digest,
+            created_at=_now(),
+        )
+
+    def _workflow(self, s: Session, ids: list[str]) -> dict[str, str]:
+        """Review-workflow state of each completed review, in three queries."""
+        overridden = set(
+            s.scalars(select(OverrideRow.review_id).where(OverrideRow.review_id.in_(ids)))
+        )
+        actions = {
+            a.review_id: a.applied_by
+            for a in s.scalars(select(CaseActionRow).where(CaseActionRow.review_id.in_(ids)))
+        }
+        open_tasks = set(
+            s.scalars(
+                select(ReviewTaskRow.review_id).where(
+                    ReviewTaskRow.review_id.in_(ids), ReviewTaskRow.status == "OPEN"
+                )
+            )
+        )
+        states = {}
+        for rid in ids:
+            if rid in overridden:
+                states[rid] = REJECTED
+            elif rid in actions:
+                states[rid] = APPLIED if actions[rid] == SYSTEM_ACTOR else APPROVED
+            elif rid in open_tasks:
+                states[rid] = AWAITING_APPROVAL
+        return states
 
     def append_event(self, review_id: str | None, kind: str, actor: str, payload: dict) -> None:
         with Session(self.engine) as s, s.begin():
@@ -510,7 +662,12 @@ class ReviewRepository:
         if case_id:
             query = query.where(ReviewRow.case_id == case_id)
         with Session(self.engine) as s:
-            return [ReviewSummary.model_validate(r) for r in s.scalars(query)]
+            rows = list(s.scalars(query))
+            states = self._workflow(s, [r.id for r in rows])
+            return [
+                ReviewSummary.model_validate(r).model_copy(update={"workflow": states.get(r.id)})
+                for r in rows
+            ]
 
     def get_review(self, review_id: str) -> ReviewDetail | None:
         with Session(self.engine) as s:
@@ -533,8 +690,18 @@ class ReviewRepository:
             review_task = s.scalars(
                 select(ReviewTaskRow).where(ReviewTaskRow.review_id == review_id)
             ).first()
+            action = s.scalars(
+                select(CaseActionRow).where(CaseActionRow.review_id == review_id)
+            ).first()
+            override = s.scalars(
+                select(OverrideRow).where(OverrideRow.review_id == review_id)
+            ).first()
+            rerun_of = s.scalars(
+                select(OverrideRow).where(OverrideRow.rerun_review_id == review_id)
+            ).first()
+            workflow = self._workflow(s, [review_id]).get(review_id)
             return ReviewDetail(
-                summary=ReviewSummary.model_validate(row),
+                summary=ReviewSummary.model_validate(row).model_copy(update={"workflow": workflow}),
                 policy=f"{row.policy_id} {row.policy_version}",
                 reference_date=row.reference_date.isoformat(),
                 decision=row.decision,
@@ -561,6 +728,26 @@ class ReviewRepository:
                     if review_task
                     else None
                 ),  # fmt: skip
+                applied_action=(
+                    {
+                        "action": action.action,
+                        "applied_by": action.applied_by,
+                        "created_at": action.created_at.isoformat(),
+                    }
+                    if action
+                    else None
+                ),  # fmt: skip
+                override=_override_dict(override),
+                rerun_of=(
+                    {
+                        "review_id": rerun_of.review_id,
+                        "reviewer": rerun_of.reviewer,
+                        "note": rerun_of.note,
+                        "reopened_rule_ids": rerun_of.reopened_rule_ids,
+                    }
+                    if rerun_of
+                    else None
+                ),  # fmt: skip
             )
 
     def events(self, review_id: str) -> list[dict[str, Any]]:
@@ -571,3 +758,18 @@ class ReviewRepository:
                 .order_by(AuditEventRow.id)
             )
             return [{"kind": r.kind, "actor": r.actor, "payload": r.payload} for r in rows]
+
+
+def _override_dict(row: OverrideRow | None) -> dict[str, Any] | None:
+    if row is None:
+        return None
+    return {
+        "reviewer": row.reviewer,
+        "note": row.note,
+        "corrected_assessment": row.corrected_assessment,
+        "corrected_tier": row.corrected_tier,
+        "corrected_rule_ids": row.corrected_rule_ids,
+        "reopened_rule_ids": row.reopened_rule_ids,
+        "rerun_review_id": row.rerun_review_id,
+        "created_at": row.created_at.isoformat(),
+    }
