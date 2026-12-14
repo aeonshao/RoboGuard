@@ -23,8 +23,10 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    and_,
     create_engine,
     event,
+    func,
     select,
     text,
     update,
@@ -701,12 +703,39 @@ class ReviewRepository:
         if case_id:
             query = query.where(ReviewRow.case_id == case_id)
         with Session(self.engine) as s:
-            rows = list(s.scalars(query))
-            states = self._workflow(s, [r.id for r in rows])
-            return [
-                ReviewSummary.model_validate(r).model_copy(update={"workflow": states.get(r.id)})
-                for r in rows
-            ]
+            return self._summaries(s, list(s.scalars(query)))
+
+    def latest_reviews(self) -> list[ReviewSummary]:
+        """The most recent review of every (case, revision), however many reviews exist.
+
+        Used by the case queue. After a rejection the re-run is the most recent review.
+        """
+        newest = (
+            select(
+                ReviewRow.case_id,
+                ReviewRow.revision,
+                func.max(ReviewRow.started_at).label("started_at"),
+            )
+            .group_by(ReviewRow.case_id, ReviewRow.revision)
+            .subquery()
+        )
+        query = select(ReviewRow).join(
+            newest,
+            and_(
+                ReviewRow.case_id == newest.c.case_id,
+                ReviewRow.revision == newest.c.revision,
+                ReviewRow.started_at == newest.c.started_at,
+            ),
+        )
+        with Session(self.engine) as s:
+            return self._summaries(s, list(s.scalars(query)))
+
+    def _summaries(self, s: Session, rows: list[ReviewRow]) -> list[ReviewSummary]:
+        states = self._workflow(s, [r.id for r in rows])
+        return [
+            ReviewSummary.model_validate(r).model_copy(update={"workflow": states.get(r.id)})
+            for r in rows
+        ]
 
     def get_review(self, review_id: str) -> ReviewDetail | None:
         with Session(self.engine) as s:
