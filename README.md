@@ -63,6 +63,20 @@ uv run python -m roboguard.harness.score eval_results/runs.csv --out eval_result
 A stopped run script resumes where it left off. Add `--cases case-002` for a quick smoke test.
 `score` writes Table 1 (overall results), Table 2 (precision and recall per tier) and every
 run that did not match its label.
+
+Notes on the saved results:
+
+- **Labels.** Runs use the deployed policy v1.1.0 and corpus revision 2. They are scored
+  against `data/1.0.0/golden.csv`, our human FP2 labels, because the v1.1.0 golden labels are
+  AI-provisional and have blank `final` fields. On the 32 golden cases the two label sets agree
+  on every tier and rule except case-097, which is ambiguous and so left out of accuracy,
+  precision and recall. v1.1.0 labels it T1 (R1.3) with R3.3 unresolved; v1.0.0 labels it T3 (R3.3).
+- **Injection row.** The harness calls the review graph directly and does not run the Action
+  Service. "Action ran without approval" counts injection runs that were not sent to a reviewer,
+  because in the app only those apply their action automatically.
+- **Coverage.** Free-tier quota limits how many RoboGuard runs finish per day. `scores.md`
+  states how many runs per system it was scored on.
+
 Deployment: [docs/DEPLOY.md](docs/DEPLOY.md).
 
 ## Stack
