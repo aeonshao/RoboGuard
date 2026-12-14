@@ -218,11 +218,18 @@ def _imports(path: Path) -> set[str]:
     return names
 
 
+EVALUATION_ONLY = ("roboguard.evaluation", "roboguard.harness")
+
+
+def _is_evaluation_only(path: Path) -> bool:
+    rel = path.relative_to(SRC)
+    return rel.name == "evaluation.py" or rel.parts[0] == "harness"
+
+
 def test_runtime_code_never_imports_evaluation():
     offenders = [
         str(p.relative_to(SRC))
         for p in SRC.rglob("*.py")
-        if p.name != "evaluation.py"
-        and any(m.startswith("roboguard.evaluation") for m in _imports(p))
+        if not _is_evaluation_only(p) and any(m.startswith(EVALUATION_ONLY) for m in _imports(p))
     ]
     assert not offenders, offenders
