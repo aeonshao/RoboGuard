@@ -2,7 +2,9 @@
 
 Action Service: the only writer of decisions. It recomputes each decision from its own
 findings and refuses mismatches, saves the decision as a precedent for later similar cases,
-and records actions as proposed, never executed.
+and carries out the Action agent's RecordAction call: the action applies at once when the
+decision needs no human review, and otherwise waits for a reviewer's approval. Actions take
+effect only inside RoboGuard's own records.
 Review service: accepts uploads (rejecting non-submissions as unsupported), runs and
 persists reviews, serves history. Runtime: builds everything once per process.
 """
@@ -25,6 +27,13 @@ from langchain_core.language_models import BaseChatModel
 from tavily import TavilyClient
 
 from roboguard import config
+from roboguard.action_agent import (
+    AGENT,
+    APPROVAL_SENTENCE,
+    RecordAction,
+    fallback_notice,
+    propose_action,
+)
 from roboguard.contracts import Assessment, DecisionProposal, Finding, RuleStatus
 from roboguard.database import (
     AWAITING_APPROVAL,
@@ -66,7 +75,19 @@ class ActionService:
         self.repo = repo
         self.pack = pack
 
-    def record(self, review_id: str, state: ReviewState) -> DecisionProposal:
+    def record(
+        self,
+        review_id: str,
+        state: ReviewState,
+        call: RecordAction | None = None,
+        agent_error: str | None = None,
+    ) -> DecisionProposal:
+        """Verify and record a decision, carrying out the Action agent's RecordAction call.
+
+        call: the agent's write-tool call; agent_error: why there is none. A missing call, or
+        one naming any action but the decided one, falls back to a fixed notice, since the
+        action itself comes from the Policy Engine and stays the same.
+        """
         proposed = state["decision"]
         recomputed = decide(
             self.pack,
@@ -98,6 +119,7 @@ class ActionService:
                     "primary_action": proposed.primary_action,
                 },
             ),
+            ("ACTION_PROPOSED", self._proposal(proposed, call, agent_error)),
         ]
         if proposed.requires_human_review:
             # T3/T4, unresolved and incomplete decisions: the status change waits for approval
@@ -115,6 +137,25 @@ class ActionService:
             review_id, proposed, digest, actor=ACTOR, events=events, precedent=precedent
         )
         return proposed
+
+    def _proposal(
+        self, decision: DecisionProposal, call: RecordAction | None, agent_error: str | None
+    ) -> dict:
+        """The ACTION_PROPOSED event: the action and the notice, and who wrote the notice."""
+        if call is not None and call.action_id != decision.primary_action:
+            agent_error = f"refused action {call.action_id!r}"
+            call = None
+        if call is not None:
+            notice = call.notice.strip()
+            if decision.requires_human_review and APPROVAL_SENTENCE not in notice:
+                notice = f"{notice} {APPROVAL_SENTENCE}"  # the wait is stated, whatever it wrote
+            return {"action": call.action_id, "notice": notice, "by": AGENT}
+        return {
+            "action": decision.primary_action,
+            "notice": fallback_notice(self.pack, decision),
+            "by": f"{ACTOR} (fallback)",
+            "agent_error": agent_error or "no call from the action agent",
+        }
 
     def approve(self, review_id: str, digest: str, *, reviewer: str, note: str = "") -> None:
         """Apply a decision's status change after a reviewer approves exactly this decision.
@@ -299,7 +340,10 @@ class ReviewService:
         try:
             state = await review_case(self.deps, context, on_event, seed)
             self.repo.complete_review(review_id, state)
-            self.actions.record(review_id, state)
+            call, agent_error = await propose_action(
+                self.deps.model, self.deps.pack, state["decision"]
+            )
+            self.actions.record(review_id, state, call, agent_error)
         except Exception as e:  # infrastructure or integrity failure: keep the record
             self.repo.fail_review(review_id, f"{type(e).__name__}: {e}")
         return review_id

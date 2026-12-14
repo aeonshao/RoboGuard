@@ -107,7 +107,11 @@ async def test_review_is_persisted_and_retrievable(pack, store, base_url, repo):
     ]  # live == stored
 
     # the rule's tier needs no approval, so its status change applies at once
-    assert [e["kind"] for e in repo.events(review_id)] == ["DECISION_RECORDED", "ACTION_APPLIED"]
+    assert [e["kind"] for e in repo.events(review_id)] == [
+        "DECISION_RECORDED",
+        "ACTION_PROPOSED",
+        "ACTION_APPLIED",
+    ]
     assert detail.summary.workflow == "APPLIED"
     assert detail.applied_action["applied_by"] == "action_service"
 
