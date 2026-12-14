@@ -75,6 +75,7 @@ class ToolCallModel(BaseChatModel):
 
     replies: list[Any] = Field(default_factory=list)  # AIMessage or an Exception to raise
     prompts: list[str] = Field(default_factory=list)
+    histories: list[list[Any]] = Field(default_factory=list)
 
     @property
     def _llm_type(self) -> str:
@@ -85,6 +86,7 @@ class ToolCallModel(BaseChatModel):
 
     def _generate(self, messages, stop=None, run_manager=None, **kwargs) -> ChatResult:
         self.prompts.append("\n".join(str(m.content) for m in messages))
+        self.histories.append(list(messages))
         reply = self.replies.pop(0)
         if isinstance(reply, Exception):
             raise reply
@@ -124,6 +126,19 @@ async def test_agent_returns_the_policy_engines_action(pack, store, base_url):
     assert error is None
     expected = RecordAction(action_id=decision.primary_action, notice="Recorded as compliant.")
     assert result == expected
+
+
+async def test_retry_does_not_replay_the_refused_tool_call(pack, store, base_url):
+    decision = await decision_for(pack, store, base_url)
+    model = ToolCallModel(replies=[call("NOT_AN_ACTION"), call(decision.primary_action)])
+
+    result, error = await propose_action(model, pack, decision)
+
+    assert error is None and result is not None
+    retry = model.histories[1]
+    # A tool call with no matching tool result is rejected by real providers.
+    assert not any(isinstance(m, AIMessage) for m in retry)
+    assert "not accepted" in str(retry[-1].content)
 
 
 async def test_agent_that_picks_another_action_is_retried_then_refused(pack, store, base_url):

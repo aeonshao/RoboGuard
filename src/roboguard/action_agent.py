@@ -16,7 +16,7 @@ from __future__ import annotations
 import asyncio
 
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
+from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 from pydantic import BaseModel, Field, ValidationError
 
 from roboguard.contracts import (
@@ -30,7 +30,7 @@ from roboguard.policy import PolicyPack
 AGENT = "action_agent"
 MAX_NOTICE_CHARS = 600
 MAX_TRIES = 2
-CALL_TIMEOUT_S = 60
+CALL_TIMEOUT_S = 30  # the review stays RUNNING, and locked, until this returns
 APPROVAL_SENTENCE = "A reviewer must approve this action before it takes effect."
 
 # Actions that come from the Policy Engine rather than from a tier row of the policy.
@@ -149,12 +149,13 @@ async def propose_action(
         call, error = _read_call(reply, decision)
         if call is not None:
             return call, None
+        # The refused tool call is not replayed: a tool call with no matching tool result
+        # is rejected by most providers, so the correction goes in as a plain message.
         messages = [
             *messages,
-            *([reply] if isinstance(reply, AIMessage) else []),
             HumanMessage(
-                f"That was not accepted: {error}. Call {WRITE_TOOL} once with action ID "
-                f"{decision.primary_action}."
+                f"Your previous {WRITE_TOOL} call was not accepted: {error}. Call "
+                f"{WRITE_TOOL} once with action ID {decision.primary_action}."
             ),
         ]
     return None, error
