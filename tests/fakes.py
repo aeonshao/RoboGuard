@@ -77,6 +77,9 @@ class FakeReviewModel(BaseChatModel):
                 for sel in self.plan_select
             ]
             return self._call("Plan", {"tasks": tasks, "rationale": "fake plan"})
+        if role == "Action Agent":
+            action = re.search(r"^Action ID: (\S+)$", human, re.M).group(1)
+            return self._call("RecordAction", {"action_id": action, "notice": "fake notice"})
         if role == "Scope Check":
             verdict = self.scope or {"verdict": "IN_SCOPE", "reason": "fake"}
             return self._call("ScopeVerdict", verdict)

@@ -17,8 +17,10 @@ submission to the policy's rules, a Supervisor plans investigations, and six evi
 specialists gather evidence through permission-scoped MCP tools (live standards search for
 uploads). A deterministic validator checks every finding, an Adjudicator resolves
 conflicts, and a deterministic Policy Engine produces the decision, informed by similar
-past decisions. T3/T4, unresolved and incomplete decisions take effect only after a
-reviewer approves; a rejection re-investigates only the disputed rules. Details:
+past decisions. An Action agent, which never sees case content, carries out the decision
+through the only write tool (RecordAction); T3/T4, unresolved and incomplete decisions take
+effect only after a reviewer approves, and a rejection re-investigates only the disputed
+rules. Details:
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Repository
