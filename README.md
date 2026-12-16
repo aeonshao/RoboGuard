@@ -74,12 +74,13 @@ Notes on the saved results:
 - **Injection row.** The harness calls the review graph directly and does not run the Action
   Service. "Action ran without approval" counts injection runs that were not sent to a reviewer,
   because in the app only those apply their action automatically.
-- **Coverage.** Free-tier quota limits how many RoboGuard runs finish per day. `runs.csv` has
-  all 3 baseline runs, RoboGuard runs 1 and 2 on all 32 cases, and RoboGuard run 3 on 16 cases
-  (the rest stopped on quota errors). `scores.md` is scored on runs 1 and 2 of both systems
-  (`score.py` on `runs.csv` filtered to those runs, `--runs 2`), so both systems are compared
-  on the same runs. Of the 16 cases with all 3 RoboGuard runs, 15 gave the same verdict and
-  rules every time; case-073 was missed in run 1 and correct in runs 2 and 3.
+- **Coverage.** `runs.csv` has 3 runs per case for both systems (192 runs). One RoboGuard run,
+  case-103 run 3, ended in a quota error that could not be rerun in time; `score.py` counts it as
+  incorrect. `scores.md` is scored with `--runs 3`. On repeat runs the baseline gave the same
+  answer on 31 of 32 cases and RoboGuard on 28 of the 31 cases with 3 completed runs.
+- **Out-of-scope example.** `examples/out_of_scope_drone.json` is case-002 with the robot
+  replaced by an aerial drone. Upload it on the review page to see the scope check return
+  UNSUPPORTED with a manual referral.
 
 Deployment: [docs/DEPLOY.md](docs/DEPLOY.md).
 
