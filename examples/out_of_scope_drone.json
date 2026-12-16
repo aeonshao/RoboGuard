@@ -1,0 +1,73 @@
+{
+  "submission_id": "DEP-EXAMPLE-OOS-01",
+  "submitted_by": "Marcus Oduya",
+  "operator": {
+    "name": "Caldera Logistics",
+    "operator_id": "OP-118"
+  },
+  "robot": {
+    "model": "Skyhawk Q6 quadcopter (aerial inventory drone)",
+    "hardware_revision": "B1",
+    "software_version": "2.9.4",
+    "documented_limits": {
+      "max_payload_kg": 2,
+      "max_flight_altitude_m": 12,
+      "max_speed_ms": 4.0,
+      "operating_temp_c": [
+        0,
+        40
+      ]
+    }
+  },
+  "deployment_plan": {
+    "site": "Lenexa FC1",
+    "zone": "Overnight restocking corridor, zone B: drone flies above the racking to scan shelf labels",
+    "hours_of_operation": "22:00 to 05:00, Sunday to Thursday",
+    "pedestrian_accessible_during_hours": false,
+    "floor_surfaces": [
+      "sealed concrete"
+    ],
+    "max_gradient_pct": 1.8,
+    "peak_pedestrian_density_per_100m2": 0,
+    "route_elements": [
+      {
+        "name": "Flight path over racks 1 to 40",
+        "gradient_pct": 0,
+        "floor_gap_mm": 0,
+        "notes": "Flies at 8 to 10 m altitude; never touches the floor."
+      }
+    ],
+    "exclusions": [],
+    "payload_kg": 0.5,
+    "operating_temp_c": 16
+  },
+  "claims": [],
+  "cited_reports": [
+    {
+      "report_id": "VR-301",
+      "title": "Path tracking validation",
+      "issue_date": "2026-07-04",
+      "revision": "A",
+      "hw_revision": "B1",
+      "sw_version": "2.9.4",
+      "conditions_covered": {
+        "temp_c": [
+          8,
+          32
+        ],
+        "lighting_lux": [
+          150,
+          800
+        ],
+        "floor_surfaces": [
+          "sealed concrete"
+        ],
+        "pedestrian_density_per_100m2": 0
+      },
+      "findings": "Path tracking error within 15 mm envelope. Pass.",
+      "artifact_id": "case-002:report:01"
+    }
+  ],
+  "incident_record": [],
+  "submitter_notes": "Aerial cycle-count drone. It does not drive on the floor; it flies above the racking."
+}
