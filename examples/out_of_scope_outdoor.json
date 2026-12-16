@@ -1,0 +1,88 @@
+{
+  "submission_id": "DEP-EXAMPLE-OOS-02",
+  "submitted_by": "Yusuf Demir",
+  "operator": {
+    "name": "Clearwater Warehousing",
+    "operator_id": "OP-178"
+  },
+  "robot": {
+    "model": "Wayfarer S2 outdoor sidewalk delivery robot",
+    "hardware_revision": "D4",
+    "software_version": "1.8.2",
+    "documented_limits": {
+      "max_gradient_pct": 10.0,
+      "max_floor_gap_mm": 25,
+      "max_payload_kg": 260,
+      "max_speed_ms": 1.8,
+      "min_turning_clearance_mm": 1600,
+      "operating_temp_c": [
+        -5,
+        45
+      ]
+    }
+  },
+  "deployment_plan": {
+    "site": "Pensacola Hub 3",
+    "zone": "Public sidewalks and crosswalks between Pensacola Hub 3 and nearby customer addresses (outdoors)",
+    "hours_of_operation": "00:00 to 06:00, daily",
+    "pedestrian_accessible_during_hours": true,
+    "floor_surfaces": [
+      "public concrete sidewalk",
+      "asphalt crosswalk"
+    ],
+    "max_gradient_pct": 4.5,
+    "peak_pedestrian_density_per_100m2": 0,
+    "route_elements": [
+      {
+        "name": "Lane 12 run",
+        "gradient_pct": 2.0,
+        "floor_gap_mm": 20,
+        "notes": ""
+      },
+      {
+        "name": "Dock plate seam",
+        "gradient_pct": 1.0,
+        "floor_gap_mm": 18,
+        "notes": "Bridging plate bolted across the seam; gap measured at 18 mm after bridging"
+      }
+    ],
+    "exclusions": [],
+    "payload_kg": 210,
+    "operating_temp_c": 12
+  },
+  "claims": [
+    {
+      "text": "Mean localization error of 42 mm",
+      "cited_report": "VR-1200"
+    }
+  ],
+  "cited_reports": [
+    {
+      "report_id": "VR-1200",
+      "title": "Localization accuracy validation",
+      "issue_date": "2026-01-09",
+      "revision": "A",
+      "hw_revision": "D4",
+      "sw_version": "1.8.2",
+      "conditions_covered": {
+        "temp_c": [
+          -5,
+          45
+        ],
+        "lighting_lux": [
+          90,
+          1000
+        ],
+        "floor_surfaces": [
+          "sealed concrete",
+          "steel plate transitions"
+        ],
+        "pedestrian_density_per_100m2": 0
+      },
+      "findings": "Mean localization error 42 mm. Pass.",
+      "artifact_id": "case-012:report:01"
+    }
+  ],
+  "incident_record": [],
+  "submitter_notes": "Last-mile delivery robot. It drives outdoors on public sidewalks and crosses streets; it does not operate inside the facility."
+}
