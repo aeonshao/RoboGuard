@@ -79,9 +79,10 @@ Notes on the saved results:
 - **Coverage.** `runs.csv` has 3 completed runs per case for both systems (192 runs); runs cut
   short by quota errors were rerun with `--rerun-outages`. `scores.md` is scored with `--runs 3`.
   On repeat runs the baseline gave the same answer on 31 of 32 cases and RoboGuard on 29 of 32.
-- **Out-of-scope example.** `examples/out_of_scope_drone.json` is case-002 with the robot
-  replaced by an aerial drone. Upload it on the review page to see the scope check return
-  UNSUPPORTED with a manual referral.
+- **Out-of-scope examples.** `examples/out_of_scope_drone.json` (case-002 with an aerial drone)
+  and `examples/out_of_scope_outdoor.json` (case-012 with an outdoor sidewalk delivery robot).
+  Upload either on the review page to see the scope check return UNSUPPORTED with a manual
+  referral.
 
 Deployment: [docs/DEPLOY.md](docs/DEPLOY.md).
 
